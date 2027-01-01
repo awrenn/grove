@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Deadlines {
+    pub idle_seconds: Option<u32>,
     pub active: i64,
     pub warm: i64,
 }
@@ -29,7 +30,8 @@ impl Leases {
         match old {
             Some(old) if old == value => false,
             Some(old)
-                if old.active > crate::reconcile::now()
+                if old.idle_seconds == value.idle_seconds
+                    && old.active > crate::reconcile::now()
                     && value.active >= old.active
                     && value.warm >= old.warm =>
             {
@@ -41,6 +43,15 @@ impl Leases {
     pub(crate) fn remove(&self, uid: &str) -> bool {
         self.0.lock().unwrap().remove(uid).is_some()
     }
+    pub(crate) fn matches_registration(
+        &self,
+        uid: &str,
+        eligible: bool,
+        idle: Option<u32>,
+    ) -> bool {
+        self.0.lock().unwrap().get(uid).map(|d| d.idle_seconds) == eligible.then_some(idle)
+    }
+    #[cfg(test)]
     pub(crate) fn enrolled(&self, uid: &str) -> bool {
         self.0.lock().unwrap().contains_key(uid)
     }
@@ -66,6 +77,7 @@ mod tests {
         let leases = Leases::default();
         let now = crate::reconcile::now();
         let at = |n| Deadlines {
+            idle_seconds: None,
             active: now + n,
             warm: now + n + 30,
         };
@@ -76,6 +88,7 @@ mod tests {
         assert!(leases.update(
             "a",
             Deadlines {
+                idle_seconds: None,
                 active: 0,
                 warm: now + 30
             }
@@ -88,6 +101,7 @@ mod tests {
         leases.update(
             "a",
             Deadlines {
+                idle_seconds: None,
                 active: 60,
                 warm: 80,
             },

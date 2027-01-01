@@ -1006,7 +1006,7 @@ impl App {
             }
         }
         let a = agent.as_ref();
-        let (id, retry, retiring, hold, phase, unknown) = {
+        let (id, retry, retiring, inactivity, hold, phase, unknown) = {
             let mut db = self.db.lock().await;
             let (id, grant, retry): (String, String, i64) = db.connection().query_row(
                 "SELECT agent,grant_hash,retry FROM runs JOIN runtime ON run=uid WHERE uid=?",
@@ -1023,14 +1023,24 @@ impl App {
                             .get(crate::resources::FORCE_SUSPEND)
                             .is_some_and(|v| v == "true"))
             });
-            let retiring = r.spec.persistent
+            let forced = r.spec.persistent
                 && (crate::backup::agent::held(db.connection(), &id)?
-                    || a.is_none_or(|a| !a.enabled())
-                    || (!self.leases.demanded(&id, queued)
-                        && (a.is_some_and(|a| !a.persistent())
-                            || (queued
-                                && (a.is_some_and(|a| a.spec.max_queue_depth != Some(0))
-                                    || crate::queue::depth(&db, &id)? > 0)))));
+                    || a.is_none_or(|a| !a.enabled()));
+            let inactivity = r.spec.persistent
+                && !forced
+                && db.phase(&uid)? == Phase::Running
+                && a.is_some_and(|a| a.sleep_policy() == crate::resources::SleepPolicy::Inactive);
+            let retiring = if inactivity {
+                runtime::inactive(&db, &uid, now())?
+            } else {
+                r.spec.persistent
+                    && (forced
+                        || (!self.leases.demanded(&id, queued)
+                            && (a.is_some_and(|a| !a.persistent())
+                                || (queued
+                                    && (a.is_some_and(|a| a.spec.max_queue_depth != Some(0))
+                                        || crate::queue::depth(&db, &id)? > 0)))))
+            };
             let deleting = r.metadata.deletion_timestamp.is_some();
             // A new grant says nothing about the outcome of a missing process.
             // Keep its admission slot, but never renew it under the new grant.
@@ -1053,7 +1063,7 @@ impl App {
             }
             let phase = db.phase(&uid)?;
             let unknown = runtime::unknown(&db, &uid)?;
-            (id, retry, retiring, hold, phase, unknown)
+            (id, retry, retiring, inactivity, hold, phase, unknown)
         };
         if !workers.contains_key(&uid)
             && !matches!(phase, Phase::Done(_))
@@ -1065,6 +1075,8 @@ impl App {
             let who = id.clone();
             let retiring = if !retiring {
                 runtime::Retirement::Keep
+            } else if inactivity {
+                runtime::Retirement::Inactive
             } else if queued {
                 runtime::Retirement::Preempt
             } else {

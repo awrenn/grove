@@ -18,6 +18,21 @@ Use `"op":"unready"` to withdraw the service. Both operations are idempotent. Se
 
 See the [Rust SDK](../sdk/rust/README.md) and [gateway configuration](wake-gateway.md#agent-hosted-endpoints).
 
+### Activity
+
+A resident launch with `sleepPolicy: Inactive` includes the resolved
+`idleSeconds`. Report the initial state and each change between busy and idle
+over the same authenticated runtime endpoint used for readiness.
+
+```json
+{"op":"activity","run":"…","agent":"…","sandbox":"…","process":"…","busy":true}
+```
+
+Send `busy: true` while **any** turn is active across all clients and threads.
+Send `false` when the last turn finishes. Deliver changes in order. Repeating
+the same state does not reset the timer. The operator owns the clock and
+rejects reports from another process or a launch without this policy.
+
 ### Deliveries
 
 Persistent workers subscribe with op events (SSE), claim the offered ID using op claim, and acknowledge submitted input with op accept. Bind the human thread when accepting a human delivery. Report op result for the same delivery with success and evidence. On-demand workers report evidence before exiting and use the process exit status. Avoid replay after an ambiguous claim. See the [controller](../agent-operator/controller/src) for the wire implementation.

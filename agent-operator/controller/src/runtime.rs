@@ -755,6 +755,14 @@ async fn start(app: &App, run: &AgentRun, a: &Agent) -> Result<()> {
     let mut launch = launch_data(a, run, wake, &inference);
     if run.spec.persistent {
         launch["reportedServices"] = json!(a.reported_services()?);
+        if a.sleep_policy() == crate::resources::SleepPolicy::Inactive {
+            launch["sleepPolicy"] = json!("Inactive");
+            launch["idleSeconds"] =
+                json!(match a.spec.runtime.as_ref().and_then(|r| r.idle_seconds) {
+                    Some(seconds) => i64::from(seconds),
+                    None => crate::demand::idle()?,
+                });
+        }
     }
     let mut current = app.agents.get(&a.name_any()).await?;
     if let Some(rev) = crate::revision::for_run(app.db.lock().await.connection(), &uid)? {
@@ -1084,9 +1092,18 @@ pub(crate) async fn check_absence(app: &App, r: &AgentRun, a: &Agent) -> Result<
 
 #[derive(Clone, Copy)]
 pub enum Retirement {
+    Inactive,
     Keep,
     Idle,
     Preempt,
+}
+
+// Missing reports are unknown, never evidence of inactivity.
+pub(crate) fn inactive(db: &Store, run: &str, at: i64) -> Result<bool> {
+    Ok(db
+        .connection()
+        .prepare("SELECT 1 FROM runtime_activity WHERE run=?1 AND idle_until<=?2")?
+        .exists(rusqlite::params![run, at])?)
 }
 
 async fn observe(app: &App, r: &AgentRun, a: &Agent, stop: Retirement) -> Result<bool> {
@@ -1115,13 +1132,17 @@ async fn observe(app: &App, r: &AgentRun, a: &Agent, stop: Retirement) -> Result
     // A resident without its registered home binding cannot use its tools.
     // Drain it through normal reconciliation so the replacement is provisioned
     // with the current binding. Never replay a one-shot invocation.
+    let inactivity = matches!(stop, Retirement::Inactive);
+    if inactivity && crate::demand::separated() {
+        crate::demand::retire_inactive(app, &a.id(), &uid).await?;
+    }
     let keep = matches!(stop, Retirement::Keep)
-        || (a.enabled()
+        || (!inactivity
+            && a.enabled()
             && crate::demand::live(app, &a.id(), matches!(stop, Retirement::Preempt)).await?);
     let transport = transport_ports(a);
     let ports = transport.as_ref().ok().cloned().unwrap_or_default();
-    let retiring = !keep
-        || transport.is_err()
+    let invalid = transport.is_err()
         || needs_rebind(a.binding(), r.spec.persistent, &row)
         || (r.spec.persistent && needs_runtime(true, &row, &a.settings()?, &a.inference()?))
         || needs_transport(
@@ -1132,6 +1153,9 @@ async fn observe(app: &App, r: &AgentRun, a: &Agent, stop: Retirement) -> Result
         );
     let live = {
         let mut db = app.db.lock().await;
+        // Recheck under the same lock as the terminal transition.
+        let retiring =
+            invalid || (!keep && (!inactivity || inactive(&db, &uid, crate::reconcile::now())?));
         observe_row(&mut db, r, a, &row, retiring)?;
         row["phase"] == "Ready"
             && !retiring

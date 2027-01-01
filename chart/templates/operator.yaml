@@ -40,7 +40,10 @@ rules:
 {{- if .Values.wakeGateway.enabled }}
   - apiGroups: ["agents.grove"]
     resources: ["wakedemands"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  - apiGroups: ["agents.grove"]
+    resources: ["wakedemands/status"]
+    verbs: ["update"]
 {{- end }}
   - apiGroups: [""]
     resources: [configmaps]

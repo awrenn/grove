@@ -21,24 +21,21 @@ enum Change {
     Cancel,
     Release,
 }
-impl Record {
-    fn deadlines(&self, idle: i64) -> Deadlines {
-        let active = self.holders.values().copied().max().unwrap_or(0);
+impl WakeDemandSpec {
+    fn idle(&self, default: i64) -> i64 {
+        self.idle_seconds.map(i64::from).unwrap_or(default)
+    }
+    fn deadlines(&self, record: &Record, default: i64) -> Deadlines {
+        let active = record.holders.values().copied().max().unwrap_or(0);
         Deadlines {
+            idle_seconds: self.idle_seconds,
             active,
-            warm: self.idle.max(active.saturating_add(idle)),
+            warm: record.idle.max(active.saturating_add(self.idle(default))),
         }
     }
-    fn state(&self, t: i64, idle: i64) -> (bool, bool) {
-        let Deadlines {
-            active: last,
-            warm: until,
-        } = self.deadlines(idle);
-        (
-            demanded(last, until, t, false),
-            demanded(last, until, t, true),
-        )
-    }
+}
+
+impl Record {
     fn change(&mut self, op: Change, id: &str, t: i64, idle: i64) -> Result<i64> {
         let deadline = t + TTL;
         self.holders.retain(|_, v| *v > t);
@@ -110,31 +107,37 @@ pub async fn reconcile(
     } else {
         valid && a.enabled() && !a.spec.services.is_empty()
     };
-    if eligible == app.leases.enrolled(&uid) {
+    // Idle policy governs the connection lifecycle, independent of the running image.
+    let idle_seconds = a.spec.runtime.as_ref().and_then(|r| r.idle_seconds);
+    if app
+        .leases
+        .matches_registration(&uid, eligible, idle_seconds)
+    {
         return Ok(());
     }
     let api = Api::<WakeDemand>::default_namespaced(app.client.clone());
     let key = name(&uid);
     if eligible {
+        if let Some(mut current) = api.get_opt(&key).await? {
+            ensure!(identity(&current)? == uid, "wake identity mismatch");
+            if current.spec.idle_seconds != idle_seconds {
+                // Preserve active holders. ResourceVersion fences concurrent renewals.
+                current.spec.idle_seconds = idle_seconds;
+                api.replace(&key, &Default::default(), &current).await?;
+            }
+            return Ok(());
+        }
         let mut obj = WakeDemand::new(
             &key,
             WakeDemandSpec {
                 agent_uid: uid.clone(),
+                idle_seconds,
             },
         );
         let mut owner = a.controller_owner_ref(&()).context("agent UID")?;
         owner.block_owner_deletion = None;
         obj.metadata.owner_references = Some(vec![owner]);
-        match api.create(&Default::default(), &obj).await {
-            Ok(_) => (),
-            Err(kube::Error::Api(e)) if e.code == 409 => {
-                ensure!(
-                    identity(&api.get(&key).await?)? == uid,
-                    "wake identity mismatch"
-                );
-            }
-            Err(e) => return Err(e.into()),
-        }
+        api.create(&Default::default(), &obj).await?;
     } else if let Some(obj) = api.get_opt(&key).await? {
         ensure!(identity(&obj)? == uid, "wake identity mismatch");
         api.delete(
@@ -152,6 +155,37 @@ pub async fn reconcile(
     Ok(())
 }
 
+// Fence the old connections so their renewals and releases cannot wake
+// the replacement. A concurrent acquisition invalidates this snapshot.
+pub(crate) async fn retire_inactive(app: &App, uid: &str, run: &str) -> Result<()> {
+    let api = Api::<WakeDemand>::default_namespaced(app.client.clone());
+    let key = name(uid);
+    let Some(mut obj) = timeout(Duration::from_secs(2), api.get_opt(&key)).await?? else {
+        return Ok(());
+    };
+    ensure!(
+        identity(&obj)? == uid && obj.resource_version().is_some(),
+        "invalid wake registration"
+    );
+    if obj
+        .status
+        .as_ref()
+        .is_none_or(|r| r.holders.is_empty() && r.idle == 0)
+    {
+        return Ok(());
+    }
+    if !crate::runtime::inactive(&*app.db.lock().await, run, now())? {
+        return Ok(());
+    }
+    obj.status = Some(Record::default());
+    timeout(
+        Duration::from_secs(2),
+        api.replace_status(&key, &Default::default(), serde_json::to_vec(&obj)?),
+    )
+    .await??;
+    Ok(())
+}
+
 // A failed live read never authorizes an idle stop.
 pub async fn live(app: &App, uid: &str, queued: bool) -> Result<bool> {
     if !separated() {
@@ -162,8 +196,8 @@ pub async fn live(app: &App, uid: &str, queued: bool) -> Result<bool> {
         return Ok(false);
     };
     ensure!(identity(&obj)? == uid, "wake identity mismatch");
-    let (warm, active) = obj.status.unwrap_or_default().state(now(), idle()?);
-    Ok(if queued { active } else { warm })
+    let d = obj.spec.deadlines(&obj.status.unwrap_or_default(), idle()?);
+    Ok(demanded(d.active, d.warm, now(), queued))
 }
 
 pub(crate) fn apply(
@@ -194,7 +228,10 @@ pub(crate) fn apply(
         let updated = if obj.metadata.deletion_timestamp.is_some() {
             cache.remove(&uid)
         } else {
-            cache.update(&uid, obj.status.unwrap_or_default().deadlines(idle))
+            cache.update(
+                &uid,
+                obj.spec.deadlines(&obj.status.unwrap_or_default(), idle),
+            )
         };
         if updated {
             changed.insert(uid);
@@ -227,7 +264,7 @@ impl Holder {
             );
             let mut r = obj.status.take().unwrap_or_default();
             let t = now();
-            let deadline = r.change(op, &self.id, t, self.idle)?;
+            let deadline = r.change(op, &self.id, t, obj.spec.idle(self.idle))?;
             obj.status = Some(r);
             match self
                 .api
@@ -302,6 +339,20 @@ pub async fn fenced(guard: &mut Option<Guard>) {
     }
 }
 #[cfg(test)]
+impl Record {
+    fn state(&self, t: i64, default: i64) -> (bool, bool) {
+        let spec = WakeDemandSpec {
+            agent_uid: "test".into(),
+            idle_seconds: None,
+        };
+        let d = spec.deadlines(self, default);
+        (
+            demanded(d.active, d.warm, t, false),
+            demanded(d.active, d.warm, t, true),
+        )
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -373,6 +424,143 @@ mod enrollment {
             })
             .await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_override_survives_relist_and_edits_preserve_holders() -> Result<()> {
+        let (app, objects, _) = crate::tests::fixture().await;
+        let api = Api::<WakeDemand>::default_namespaced(app.client.clone());
+        let mut agent = app.agents.get("shepherd").await?;
+        agent.spec.services = vec!["example".into()];
+        let mut neighbor = agent.clone();
+        neighbor.metadata.uid = Some(uuid::Uuid::new_v4().to_string());
+        neighbor.metadata.name = Some("neighbor".into());
+        let uid = agent.id();
+        let key = name(&uid);
+        agent.spec.runtime.get_or_insert_default().idle_seconds = Some(15);
+        for a in [&agent, &neighbor] {
+            reconcile(&app, a, None, true).await?;
+            objects
+                .lock()
+                .await
+                .get_mut(&format!("wakedemands/{}", name(&a.id())))
+                .unwrap()["metadata"]["resourceVersion"] = "1".into();
+        }
+        let holder = Holder {
+            api: api.clone(),
+            uid: uid.clone(),
+            id: "one".into(),
+            idle: 300,
+        };
+        let other = Holder {
+            api: api.clone(),
+            uid: neighbor.id(),
+            id: "two".into(),
+            idle: 300,
+        };
+        let expiry = holder.write(Change::Acquire).await?;
+        let other_expiry = other.write(Change::Acquire).await?;
+        let other_obj = api.get(&name(&neighbor.id())).await?;
+        let cache = &app.leases;
+        apply(
+            cache,
+            Event::Restarted(vec![api.get(&key).await?, other_obj]),
+            300,
+        );
+        assert_eq!(cache.deadline(&uid, expiry), Some(expiry + 15));
+        assert_eq!(
+            cache.deadline(&neighbor.id(), other_expiry),
+            Some(other_expiry + 300)
+        );
+
+        let released = holder.write(Change::Release).await? - TTL;
+        apply(cache, Event::Applied(api.get(&key).await?), 300);
+        assert_eq!(cache.deadline(&uid, released), Some(released + 15));
+        let expiry = holder.write(Change::Acquire).await?;
+        apply(cache, Event::Applied(api.get(&key).await?), 300);
+        assert!(cache.demanded(&uid, true));
+
+        agent.spec.runtime.as_mut().unwrap().idle_seconds = Some(0);
+        reconcile(&app, &agent, None, true).await?;
+        let updated = api.get(&key).await?;
+        assert_eq!(updated.status.as_ref().unwrap().holders["one"], expiry);
+        assert_eq!(
+            apply(cache, Event::Applied(updated), 300),
+            [uid.clone()].into()
+        );
+        assert_eq!(cache.deadline(&uid, expiry), None);
+        assert!(cache.demanded(&uid, true));
+        holder.write(Change::Release).await?;
+        apply(cache, Event::Applied(api.get(&key).await?), 300);
+        assert!(!cache.demanded(&uid, false));
+        assert!(cache.demanded(&neighbor.id(), true));
+
+        agent.spec.runtime.as_mut().unwrap().idle_seconds = None;
+        reconcile(&app, &agent, None, true).await?;
+        holder.write(Change::Acquire).await?;
+        let released = holder.write(Change::Release).await? - TTL;
+        apply(cache, Event::Applied(api.get(&key).await?), 300);
+        assert_eq!(cache.deadline(&uid, released), Some(released + 300));
+        assert!(!cache.demanded(&uid, true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inactivity_fences_only_the_idle_resident_and_allows_reconnect() -> Result<()> {
+        let (app, objects, _) = crate::tests::fixture().await;
+        let mut agent = app.agents.get("shepherd").await?;
+        agent.spec.services = vec!["example".into()];
+        let uid = agent.id();
+        let key = name(&uid);
+        let api = Api::<WakeDemand>::default_namespaced(app.client.clone());
+        reconcile(&app, &agent, None, true).await?;
+        objects
+            .lock()
+            .await
+            .get_mut(&format!("wakedemands/{key}"))
+            .unwrap()["metadata"]["resourceVersion"] = "1".into();
+        let holder = Holder {
+            api: api.clone(),
+            uid: uid.clone(),
+            id: "old".into(),
+            idle: 300,
+        };
+        holder.write(Change::Acquire).await?;
+        {
+            let mut db = app.db.lock().await;
+            crate::tests::prepare(&mut db, &agent, "resident");
+            db.connection().execute(
+                "INSERT INTO runtime_sessions(run,digest) VALUES('resident','fixture')",
+                [],
+            )?;
+            db.connection().execute(
+                "INSERT INTO runtime_activity(run,agent,idle_until) VALUES('resident',?,NULL)",
+                [&uid],
+            )?;
+        }
+        retire_inactive(&app, &uid, "resident").await?;
+        holder.write(Change::Renew).await?;
+        app.db.lock().await.connection().execute(
+            "UPDATE runtime_activity SET idle_until=0 WHERE run='resident'",
+            [],
+        )?;
+        retire_inactive(&app, &uid, "resident").await?;
+        assert!(holder.write(Change::Renew).await.is_err());
+        holder.write(Change::Release).await?;
+        assert_eq!(
+            api.get(&key).await?.status.unwrap().state(now(), 300),
+            (false, false)
+        );
+        let fresh = Holder {
+            id: "fresh".into(),
+            ..holder
+        };
+        fresh.write(Change::Acquire).await?;
+        assert_eq!(
+            api.get(&key).await?.status.unwrap().state(now(), 300),
+            (true, true)
+        );
         Ok(())
     }
 
@@ -476,7 +664,13 @@ fn demand_relist_cost() {
         for i in 1..=count {
             let uid = uuid::Uuid::from_u128(i).to_string();
             agent.metadata.uid = Some(uid.clone());
-            let mut obj = WakeDemand::new(&name(&uid), WakeDemandSpec { agent_uid: uid });
+            let mut obj = WakeDemand::new(
+                &name(&uid),
+                WakeDemandSpec {
+                    agent_uid: uid,
+                    idle_seconds: None,
+                },
+            );
             obj.metadata.owner_references = Some(vec![agent.controller_owner_ref(&()).unwrap()]);
             if i <= 10 {
                 obj.status = Some(Record {

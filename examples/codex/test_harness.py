@@ -10,6 +10,21 @@ import harness
 
 
 class HarnessTest(unittest.TestCase):
+    def test_sleep_tracks_concurrent_external_threads(self):
+        launch = dict(persistent=True, sleepPolicy="Inactive")
+        with patch.object(harness.Session, "request"), patch.object(
+            harness.Session, "send"
+        ), patch.object(harness, "runtime") as report:
+            session = harness.Session(None, launch)
+            for thread, state in [("a", "active"), ("b", "active"), ("a", "idle"),
+                                  ("a", "idle"), ("b", "idle"), ("c", "active")]:
+                session.handle(dict(method="thread/status/changed",
+                                    params=dict(threadId=thread, status=dict(type=state))), [])
+            session.handle(dict(method="thread/closed", params=dict(threadId="c")), [])
+            self.assertEqual([c.kwargs["busy"] for c in report.call_args_list],
+                             [False, True, False, True, False])
+            self.assertTrue(all(c.args == ("activity", launch) for c in report.call_args_list))
+
     def test_readiness_follows_successful_app_initialization(self):
         import json
         order = []

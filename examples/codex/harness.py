@@ -109,6 +109,7 @@ class Session:
         self.seq = 0
         self.events = deque()
         self.active = {}
+        self.busy_threads = set()
         self.request(
             "initialize",
             clientInfo=dict(name="agent_run", title="Agent run", version="1"),
@@ -118,6 +119,10 @@ class Session:
             if not os.environ.get("GROVE_SERVICE_PORT"):
                 raise ValueError("Cannot report readiness without an app listener")
             runtime("ready", launch, service="app")
+        self.track_activity = launch.get("persistent") and launch.get("sleepPolicy") == "Inactive"
+        if self.track_activity:
+            # This session initializes before the fresh server accepts chat traffic.
+            runtime("activity", launch, busy=False)
 
     def send(self, payload):
         self.ws.send(json.dumps(payload))
@@ -184,6 +189,20 @@ class Session:
     def handle(self, event, calls):
         params = event.get("params", {})
         thread = params.get("threadId")
+        # App-server broadcasts thread status for all clients. self.active only
+        # contains the turns submitted by this inbox session.
+        if self.track_activity and thread and event.get("method") in (
+            "thread/status/changed", "thread/closed"
+        ):
+            was_busy = bool(self.busy_threads)
+            if event["method"] == "thread/closed" or params["status"]["type"] in (
+                "idle", "notLoaded", "systemError"
+            ):
+                self.busy_threads.discard(thread)
+            else:
+                self.busy_threads.add(thread)
+            if was_busy != bool(self.busy_threads):
+                runtime("activity", self.launch, busy=bool(self.busy_threads))
         if thread not in self.active:
             return
         tid, items = self.active[thread]

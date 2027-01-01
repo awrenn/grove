@@ -103,7 +103,13 @@ impl Subscription {
                         owner: a.spec.owner.clone(),
                         state: state.into(),
                         profiles: a.spec.definition.profiles.clone(),
-                        runtime: match a.spec.runtime.as_ref().map(|p| p.mode) {
+                        runtime: match a.spec.runtime.as_ref().map(|_| {
+                            if a.persistent() {
+                                Mode::Persistent
+                            } else {
+                                Mode::OnDemand
+                            }
+                        }) {
                             Some(Mode::OnDemand) => "OnDemand",
                             Some(Mode::Persistent) => "Persistent",
                             None => "",

@@ -99,8 +99,32 @@ The deployment owns each port. An Agent selects service names only. For example,
 spec:
   services: [app, dashboard]
   runtime:
-    mode: OnDemand
+    sleepPolicy: Inactive
+    idleSeconds: 60
 ```
+
+Set `spec.runtime.sleepPolicy` per agent. When omitted, `mode: Persistent`
+selects `Never` and `mode: OnDemand` or an omitted mode selects `Disconnected`.
+
+| Policy | Resident behavior |
+| --- | --- |
+| Never | Keep the resident running without clients. Scheduled work can still take the slot. |
+| Disconnected | Start the timer when the last client leaves. Queued work can end this grace period early. |
+| Inactive | Start the timer when the harness reports no active turns. A busy report cancels the timer. Expiry closes connected clients too. |
+
+`idleSeconds` accepts 0–86400 seconds. Zero permits immediate retirement.
+Omit it to inherit `wakeGateway.idleSeconds` (default 300). One-shot runs
+are unaffected. A new connection always requests a wake, so clients with
+automatic retries can repeatedly wake an inactive agent.
+
+`Inactive` requires a harness that [reports activity](contracts.md#activity).
+If the harness never reports, Grove keeps the running resident awake.
+The operator stores activity per run and checks it again before retirement.
+
+For disconnect handling the operator copies the override to the agent's `WakeDemand`. A change
+applies to subsequent disconnects, including existing connections. It
+preserves an idle deadline already recorded on a clean disconnect. If a
+gateway disappears, the grace period follows the last holder's lease expiry.
 
 ### Agent-hosted endpoints
 

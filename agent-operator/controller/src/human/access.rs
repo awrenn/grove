@@ -199,7 +199,8 @@ async fn fleet(app: &App, access: &Access, history: Option<&str>) -> Result<Valu
         item["spec"] = json!({
             "invocation":{"agentUid":spec["invocation"]["agentUid"]},
             "services":spec["services"],"suspended":spec["suspended"],"owner":spec["owner"],"cron":spec["cron"],
-            "timezone":spec["timezone"],"runtime":{"mode":spec["runtime"]["mode"]},
+            "timezone":spec["timezone"],"runtime":{"mode":spec["runtime"]["mode"],
+                "sleepPolicy":spec["runtime"]["sleepPolicy"],"idleSeconds":spec["runtime"]["idleSeconds"]},
             "definition":{"profiles":spec["definition"]["profiles"]}
         });
     }

@@ -1943,7 +1943,7 @@ async fn runtime_stream_scopes_claims_and_rejects_conflicting_results() -> Resul
             rusqlite::params![
                 run,
                 hash(&rt),
-                json!({"agent":id,"run":run,"persistent":true,"reportedServices":["app","viewer"]})
+                json!({"agent":id,"run":run,"persistent":true,"sleepPolicy":"Inactive","idleSeconds":30,"reportedServices":["app","viewer"]})
                     .to_string()
             ],
         )?;
@@ -1984,6 +1984,22 @@ async fn runtime_stream_scopes_claims_and_rejects_conflicting_results() -> Resul
         app.db.lock().await.connection(),
         run
     )?);
+    let mut activity = b.clone();
+    activity["op"] = json!("activity");
+    activity["busy"] = json!(false);
+    assert_eq!(call(&tools, &activity).await?.status(), 403);
+    let mut foreign = activity.clone();
+    foreign["process"] = json!("foreign");
+    assert_eq!(call(&rt, &foreign).await?.status(), 403);
+    assert!(!runtime::inactive(&*app.db.lock().await, run, i64::MAX)?);
+    for busy in [false, true, false] {
+        activity["busy"] = json!(busy);
+        assert_eq!(call(&rt, &activity).await?.status(), 200);
+        let db = app.db.lock().await;
+        assert!(!runtime::inactive(&db, run, reconcile::now())?);
+        assert_eq!(runtime::inactive(&db, run, reconcile::now() + 31)?, !busy);
+        assert!(!runtime::inactive(&db, "neighbor", i64::MAX)?);
+    }
     let mut report = b.clone();
     report["service"] = json!("app");
     report["op"] = json!("ready");
@@ -2082,6 +2098,7 @@ async fn forced_suspension_cleans_busy_residents_and_jobs_despite_demand() -> Re
         app.leases.update(
             &a.id(),
             leases::Deadlines {
+                idle_seconds: None,
                 active: i64::MAX,
                 warm: i64::MAX,
             },
@@ -2375,6 +2392,7 @@ async fn interactive_demand_coalesces_on_demand_runs_without_faking_mail() -> Re
     assert!(app.leases.update(
         &id,
         leases::Deadlines {
+            idle_seconds: None,
             active: i64::MAX,
             warm: i64::MAX
         }
@@ -2382,6 +2400,7 @@ async fn interactive_demand_coalesces_on_demand_runs_without_faking_mail() -> Re
     assert!(!app.leases.update(
         &id,
         leases::Deadlines {
+            idle_seconds: None,
             active: i64::MAX,
             warm: i64::MAX
         }
@@ -3096,5 +3115,22 @@ async fn descendant_memory_reads_and_clones_follow_live_owners() -> Result<()> {
     assert!(action(&app, &mgr, clone.clone()).await.is_err());
     assert!(action(&app, &other, read).await.is_err());
     assert!(action(&app, &other, clone).await.is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_sleep_policy_overrides_runtime_mode() -> Result<()> {
+    let (app, _, _) = fixture().await;
+    let mut agent = app.agents.get(ROOT).await?;
+    for (mode, policy, persistent) in [
+        ("OnDemand", "Never", true),
+        ("Persistent", "Inactive", false),
+        ("Persistent", "Disconnected", false),
+    ] {
+        agent.spec.runtime = Some(serde_json::from_value(
+            json!({"mode":mode, "sleepPolicy":policy}),
+        )?);
+        assert_eq!(agent.persistent(), persistent);
+    }
     Ok(())
 }

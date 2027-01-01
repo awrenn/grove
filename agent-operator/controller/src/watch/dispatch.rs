@@ -185,6 +185,7 @@ impl Batch {
                 let deadline = app.db.lock().await.connection().query_row(
                     "SELECT MIN(deadline) FROM (
                         SELECT at+60 AS deadline FROM wakes WHERE agent=?1 AND at+60>?2
+                        UNION ALL SELECT idle_until FROM runtime_activity WHERE agent=?1 AND idle_until>?2
                         UNION ALL SELECT expires FROM backup_holds WHERE agent=?1 AND expires>?2
                     )",
                     rusqlite::params![uid, at],

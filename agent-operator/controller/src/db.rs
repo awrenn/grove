@@ -37,6 +37,10 @@ pub fn open(path: impl AsRef<Path>, root: &str) -> Result<Store> {
  CREATE TABLE IF NOT EXISTS runtime(run TEXT PRIMARY KEY REFERENCES runs(uid),grant_hash TEXT NOT NULL,
  digest TEXT UNIQUE,expires INTEGER,receipt TEXT,attempt INTEGER DEFAULT 0,retry INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS runtime_sessions(run TEXT PRIMARY KEY REFERENCES runs(uid), digest TEXT UNIQUE NOT NULL, launch TEXT, claimed INTEGER DEFAULT 0, wake_ack TEXT);
+ CREATE TABLE IF NOT EXISTS runtime_activity(
+   run TEXT PRIMARY KEY REFERENCES runtime_sessions(run) ON DELETE CASCADE,
+   agent TEXT NOT NULL, idle_until INTEGER);
+ CREATE INDEX IF NOT EXISTS activity_by_agent ON runtime_activity(agent,idle_until);
  CREATE TABLE IF NOT EXISTS service_readiness(
     run TEXT NOT NULL REFERENCES runtime_sessions(run) ON DELETE CASCADE,
     service TEXT NOT NULL,sandbox TEXT NOT NULL,process TEXT NOT NULL,

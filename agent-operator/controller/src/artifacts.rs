@@ -278,6 +278,21 @@ pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
             params![run, sandbox, process],
         )? == 1;
     let out = match op {
+        "activity" if persistent && launch["sleepPolicy"] == "Inactive" => {
+            let busy = b["busy"].as_bool().context("missing activity")?;
+            let seconds = launch["idleSeconds"]
+                .as_i64()
+                .context("missing idle interval")?;
+            let deadline = (!busy).then(|| now() + seconds);
+            // Duplicate reports (including retries after a lost reply) never extend the timer.
+            readiness_changed = tx.execute(
+                "INSERT INTO runtime_activity(run,agent,idle_until) VALUES(?,?,?)
+                 ON CONFLICT(run) DO UPDATE SET idle_until=excluded.idle_until
+                 WHERE (runtime_activity.idle_until IS NULL) <> (excluded.idle_until IS NULL)",
+                params![run, agent, deadline],
+            )? == 1;
+            json!({})
+        }
         "ready" | "unready" if persistent => {
             let service = b["service"].as_str().context("missing service")?;
             ensure!(

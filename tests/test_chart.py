@@ -591,6 +591,18 @@ class Chart(unittest.TestCase):
         cfg["schedules"]["nightly"]["retention"]["count"] = 0
         self.assertNotEqual(render(*flags, "--set-json", "backups=" + json.dumps(cfg)).returncode, 0)
 
+    def test_idle_override_is_optional_and_bounded(self):
+        docs = yaml.safe_load_all(Path("chart/crds/agents.yaml").read_text())
+        schemas = {o["spec"]["names"]["kind"]: o["spec"]["versions"][0]["schema"]
+                   ["openAPIV3Schema"]["properties"]["spec"] for o in docs
+                   if o["spec"]["names"]["kind"] in ("Agent", "WakeDemand")}
+        for obj in (schemas["Agent"]["properties"]["runtime"], schemas["WakeDemand"]):
+            self.assertNotIn("idleSeconds", obj.get("required", []))
+            field = obj["properties"]["idleSeconds"]
+            self.assertEqual((field["type"], field["minimum"], field["maximum"]),
+                             ("integer", 0, 86400))
+            self.assertNotIn("default", field)
+
     def test_crds(self):
         self.assertEqual(Path("agent-operator/deploy/crds.yaml").read_bytes(),
                          Path("chart/crds/agents.yaml").read_bytes())
@@ -720,7 +732,7 @@ class Chart(unittest.TestCase):
             {"apiGroups": ["agents.grove"], "resources": ["wakedemands/status"], "verbs": ["update"]},
         ])
         self.assertIn({"apiGroups": ["agents.grove"], "resources": ["wakedemands"],
-                       "verbs": ["get", "list", "watch", "create", "delete"]},
+                       "verbs": ["get", "list", "watch", "create", "update", "delete"]},
                       docs["Role", "agent-operator"]["rules"])
         spec = docs["Deployment", gw]["spec"]
         self.assertEqual(spec["replicas"], 2)

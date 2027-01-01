@@ -69,6 +69,14 @@ pub struct Definition {
     pub capabilities: Vec<String>,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub enum SleepPolicy {
+    Never,
+    #[default]
+    Disconnected,
+    Inactive,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     OnDemand,
@@ -80,6 +88,13 @@ pub enum Mode {
 pub struct RuntimePolicy {
     #[serde(default)]
     pub mode: Mode,
+    /// Overrides mode. Inactive requires a harness that reports activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_policy: Option<SleepPolicy>,
+    /// Grace after disconnect or inactivity. Omit for the gateway default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 86400))]
+    pub idle_seconds: Option<u32>,
     /// Optional router model name. Omit to follow the router default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 63), regex(pattern = "^[a-z][a-z0-9-]*$"))]
@@ -575,11 +590,17 @@ impl Agent {
         self.binding()
             .map_or_else(|| home(&self.id()), |_| self.name_any())
     }
+    pub fn sleep_policy(&self) -> SleepPolicy {
+        let Some(r) = &self.spec.runtime else {
+            return SleepPolicy::Disconnected;
+        };
+        r.sleep_policy.unwrap_or(match r.mode {
+            Mode::Persistent => SleepPolicy::Never,
+            Mode::OnDemand => SleepPolicy::Disconnected,
+        })
+    }
     pub fn persistent(&self) -> bool {
-        self.spec
-            .runtime
-            .as_ref()
-            .is_some_and(|r| r.mode == Mode::Persistent)
+        self.sleep_policy() == SleepPolicy::Never
     }
 }
 
@@ -651,6 +672,9 @@ pub(crate) fn service_metadata(_: &mut schemars::gen::SchemaGenerator) -> schema
 #[serde(rename_all = "camelCase")]
 pub struct WakeDemandSpec {
     pub agent_uid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 86400))]
+    pub idle_seconds: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
