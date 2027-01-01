@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+for arch in x86_64 aarch64; do
+  triple="$arch-unknown-linux-musl"
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+    cargo build --release --locked --target "$triple"
+  binary="${CARGO_TARGET_DIR:-target}/$triple/release/grove-init"
+  headers=$(LC_ALL=C readelf -lW -dW "$binary")
+  if grep -Eq 'INTERP|NEEDED' <<<"$headers"; then
+    echo "dynamic dependency in $binary" >&2
+    exit 1
+  fi
+  file "$binary"
+done

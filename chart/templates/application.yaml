@@ -1,0 +1,64 @@
+{{- if and .Values.companions.sharedClients (not .Values.companions.domain) }}
+{{- fail "Shared clients require companions.domain" }}
+{{- end }}
+{{- range $name, $selectors := .Values.companions.sharedClients }}
+{{- if or (not (regexMatch "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$" $name)) (not (kindIs "slice" $selectors)) (empty $selectors) }}
+{{- fail "Each sharedClients entry requires an Agent name and a list of selectors" }}
+{{- end }}
+{{- range $labels := $selectors }}
+{{- if or (not (kindIs "map" $labels)) (empty $labels) }}
+{{- fail "Empty or invalid shared client selector" }}
+{{- end }}
+{{- range $key, $value := $labels }}
+{{- if not (kindIs "string" $value) }}{{ fail "Shared client label values must be strings" }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $domain := default (printf "%s.svc.%s" .Release.Namespace .Values.clusterDomain) .Values.companions.domain }}
+{{- if not (regexMatch "^[a-z0-9-]+(\\.[a-z0-9-]+)+$" $domain) }}{{ fail "companions.domain must be a DNS suffix" }}{{ end }}
+{{- if .Values.openshell.enabled }}
+{{- $config := .Values.openshell.gatewayConfig | default dict }}
+{{- $listener := index $config "openshell.supervisor.app_listener" | default dict }}
+{{- $driver := index $config "openshell.drivers.kubernetes.sandbox_runtime.app_listener" | default dict }}
+{{- if or (not $listener.enabled) (ne $listener.base_url (printf "https://%s" $domain)) (ne $driver.tls_secret_name "grove-application-tls") }}
+{{- fail "Enable the OpenShell supervisor app listener for companions.domain with grove-application-tls" }}
+{{- end }}
+{{- end }}
+{{- if not .Values.companions.useExistingTLS }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace "grove-application-tls" }}
+{{- $ca := "" }}
+{{- $crt := "" }}
+{{- $key := "" }}
+{{- if and $old (ne (index $old.metadata.annotations "workloads.grove/domain") $domain) }}
+{{- if or (empty .Values.companions.rotateFromDomain) (ne (index $old.metadata.annotations "workloads.grove/domain") .Values.companions.rotateFromDomain) }}{{ fail "Rotate supervisor TLS before changing companions.domain" }}{{ end }}
+{{- $old = dict }}
+{{- end }}
+{{- if $old }}
+{{- $ca = required "Missing supervisor CA" (index $old.data "ca.crt") }}
+{{- $crt = required "Missing supervisor certificate" (index $old.data "tls.crt") }}
+{{- $key = required "Missing supervisor key" (index $old.data "tls.key") }}
+{{- else }}
+{{- $issuer := genCA "Grove applications" 3650 }}
+{{- $wildcard := printf "*.%s" $domain }}
+{{- $cert := genSignedCert $wildcard nil (list $wildcard) 825 $issuer }}
+{{- $ca = b64enc $issuer.Cert }}
+{{- $crt = b64enc $cert.Cert }}
+{{- $key = b64enc $cert.Key }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grove-application-tls
+  annotations: { workloads.grove/domain: {{ $domain | quote }}}
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $ca | quote }}
+  tls.crt: {{ $crt | quote }}
+  tls.key: {{ $key | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grove-application-ca}
+data:
+  ca.crt: {{ $ca | b64dec | quote }}
+{{- end }}

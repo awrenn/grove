@@ -1,0 +1,16 @@
+{
+  "context": "test-cluster",
+  "namespace": "grove-e2e",
+  "agent": "codex-collab",
+  "uid": "00000000-0000-0000-0000-000000000000",
+  "grove": "../agent-tui/target/debug/grove",
+  "client_model": "e2e-direct",
+  "probe_port": 18672,
+  "direct": { "model": "e2e-direct", "key_env": "E2E_DIRECT_KEY" },
+  "users": [
+    { "profile": "participant-one", "actor": "alice",
+      "provider": { "model": "e2e-alice", "key_env": "E2E_ALICE_KEY" } },
+    { "profile": "participant-two", "actor": "bob",
+      "provider": { "model": "e2e-bob", "key_env": "E2E_BOB_KEY" } }
+  ]
+}

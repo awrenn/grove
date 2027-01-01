@@ -1,0 +1,20 @@
+{{- if and .Values.openshell.enabled .Values.openshell.rbac.create }}
+{{- $account := include "openshell.serviceAccountName" .Subcharts.openshell }}
+{{- if eq $account "default" }}{{ fail "Direct MCP requires a dedicated gateway service account" }}{{ end }}
+# OpenShell materializes the normalized supervisor trust bundle as an immutable
+# ConfigMap with a content-derived name. It only reads and creates these objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: grove-supervisor-trust}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: grove-supervisor-trust}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: grove-supervisor-trust}
+subjects:
+  - {kind: ServiceAccount, name: {{ $account | quote }}, namespace: {{ .Release.Namespace | quote }}}
+{{- end }}

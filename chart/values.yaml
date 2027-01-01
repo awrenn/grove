@@ -1,0 +1,169 @@
+# Match the controller and client build when reusing an existing API group.
+operator:
+  # Named public OIDC clients. Each entry requires issuer and clientId.
+  oidcProviders: {}
+  sandboxConcurrency: 4
+  # Concurrent agent keys for the operator on its assigned node.
+  reconcileConcurrency: 8
+  # Grace period for an AgentRun referencing an unseen agent UID.
+  agentLookupTimeoutSeconds: 60
+  # Seconds since supersession. Zero keeps all AgentRevision resources.
+  revisionRetentionSeconds: 0
+  bindings: {}
+  historyConfigMaps: {}
+  # Custom capabilities default to nondelegable. Profiles contain literal grants.
+  capabilities: {}
+  profiles: {}
+  image: ""
+  imagePullSecrets: []
+  extraEnv: []
+  extraRules: []
+  extraIngress: []
+node: ""
+clusterDomain: cluster.local
+workspace: ""
+gateway: ""
+# For an existing gateway, override these when its Kubernetes names differ.
+gatewayService: ""
+gatewayPodPort: 8080
+gatewayConfigMap: ""
+gatewayClientSecret: ""
+companions:
+  # Individual API addresses visible to the CNI before or after service NAT.
+  kubernetesApiEndpoints: []
+  # Agent UID to list of same-namespace client pod label maps.
+  sharedClients: {}
+  domain: ""
+  # Explicitly authorize a listener CA and certificate rotation from this exact domain.
+  rotateFromDomain: ""
+  useExistingTLS: false
+isolation:
+  # An existing Kubernetes RuntimeClass admitted by OpenShell.
+  secureRuntimeClass: ""
+  defaultSecure: false
+# Optional baseUrl and model. To use an existing OpenShell provider, also
+# specify provider and apiKeyEnv (the variable name only).
+inference: {}
+agent:
+  image: ""
+  command: [/opt/grove/agent]
+  binaries: [/opt/grove/agent]
+  network: {}
+tools:
+  # Local recording by default. Configure an OpenShell provider for remote delivery.
+  audit:
+    enabled: true
+    sink: null
+  # Optional Streamable HTTP server on loopback port 8787 at /mcp.
+  # additionalServer: {name: notes, capability: notes.read, image: ..., command: [/app/server], providers: []}
+  additionalServer: {}
+  # Complete non-secret framework files for a custom harness.
+  configuration: {}
+  image: ""
+  command: [/usr/local/bin/grove-tools]
+  binary: /usr/local/bin/grove-tools
+  extensions: {}
+  providers: {}
+# List public age keys only. Keep private identities offline.
+backups:
+  enabled: false
+  recipients: []
+  claimName: grove-backups
+  createClaim: false
+  storageClassName: ""
+  size: 32Gi
+  schedules: {}
+  agentSchedules: {}
+storage:
+  mode: dedicated
+  shards:
+    className: ""
+    size: 100Gi
+    count: 1
+    maxAgents: 1
+    bootstrap: false
+  className: null
+  state: 2Gi
+  home: 1Gi
+gitea:
+  # Bundled server placement. Empty values inherit the release defaults.
+  node: ""
+  storageClassName: ""
+  servers: {}
+  capacity: null
+  assignments: {}
+  scheme: http
+  enabled: false
+  image: docker.io/gitea/gitea:28.5.0-rootless@sha256:90653821ae0010ec43d8cc186521dc4a967f24c48b28cece3200468e5409da06
+  size: 10Gi
+  useExistingSecret: false
+  admin:
+    username: grove-admin
+    useExistingSecret: false
+    secret: grove-gitea-admin
+  host: ""
+  port: 3000
+  reader:
+    enabled: false
+    username: grove-memory-reader
+    secret: grove-memory-reader
+    useExistingSecret: false
+  writer: memory-archivist
+  secret: memory-archive-writer
+services: {}
+wakeGateway:
+  # Optional TLS endpoint for clients without a Kubernetes account.
+  network:
+    enabled: false
+    tlsSecret: ""
+    # Optional immutable read-only volume with public Grove executables.
+    downloadsClaim: ""
+    # Kubernetes NetworkPolicyPeer entries for the TCP ingress or private clients.
+    allowedFrom: []
+  replicas: 2
+  enabled: false
+  idleSeconds: 300
+  clientSelectors: []
+# Optional public HTTPS origin for discovery. No grants are implicit.
+federation:
+  publicOrigin: ""
+  grants: []
+issuer:
+  enabled: true
+  useExisting: false
+  clusterDomain: cluster.local
+# Opt into exposing agent application ports through OpenShell.
+allowWorkspaceAccess: false
+bootstrap:
+  useExistingSecret: false
+  secret: grove-bootstrap
+openshell:
+  enabled: false
+  fullnameOverride: openshell
+  pkiInitJob:
+    enabled: true
+  gatewayConfig:
+    openshell.gateway.mtls_auth:
+      enabled: true
+    openshell.gateway:
+      enable_gateway_service_routing: false
+    openshell.supervisor.app_listener:
+      enabled: true
+      port: 9443
+      base_url: https://grove.svc.cluster.local
+    openshell.drivers.kubernetes.sandbox_runtime.app_listener:
+      tls_secret_name: grove-application-tls
+    openshell.supervisor.network:
+      additional_ca_bundle: /etc/grove-trust/roots/ca.crt
+  server:
+    extraVolumes:
+      - name: grove-app-ca
+        configMap:
+          name: grove-application-ca
+          items: [{key: ca.crt, path: roots/ca.crt}]
+    extraVolumeMounts:
+      - {name: grove-app-ca, mountPath: /etc/grove-trust, readOnly: true}
+    drivers:
+      kubernetes:
+        allowDriverConfig: true
+    oidc: {}

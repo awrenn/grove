@@ -1,0 +1,5 @@
+apiVersion: v2
+name: grove-storage
+type: application
+version: 0.1.0
+description: Retained Grove block pool and ext4 StorageClass for an existing Rook Ceph cluster

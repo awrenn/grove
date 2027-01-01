@@ -1,0 +1,154 @@
+{{- $w := .Values.wakeGateway }}
+{{- $net := $w.network }}
+{{- if and $net.downloadsClaim (not $net.enabled) }}{{ fail "downloadsClaim requires wakeGateway.network.enabled" }}{{ end }}
+{{- if $net.enabled }}
+{{- if not (and $w.enabled $net.tlsSecret $net.allowedFrom) }}{{ fail "Network access requires wakeGateway.enabled, network.tlsSecret and network.allowedFrom" }}{{ end }}
+{{- range $net.allowedFrom }}{{ if empty . }}{{ fail "Empty network peer" }}{{ end }}{{ end }}
+{{- end }}
+{{- if $w.enabled }}
+{{- if not (and .Values.companions.domain .Values.issuer.enabled (gt (int $w.replicas) 0)) }}{{ fail "Gateway requires issuer, application domain and replicas" }}{{ end }}
+{{- $host := printf "grove-gateway.%s.svc.%s" .Release.Namespace .Values.clusterDomain }}
+{{- $tls := lookup "v1" "Secret" .Release.Namespace "grove-gateway-tls" }}
+{{- $trust := "" }}
+apiVersion: v1
+kind: Secret
+metadata: {name: grove-gateway-tls}
+type: kubernetes.io/tls
+data:
+{{- if $tls }}
+{{- $trust = index $tls.data "ca.crt" | b64dec }}
+{{ toYaml $tls.data | indent 2 }}
+{{- else }}
+{{- $ca := genCA "grove-gateway" 3650 }}
+{{- $cert := genSignedCert $host nil (list $host) 825 $ca }}
+{{- $trust = $ca.Cert }}
+  tls.crt: {{ $cert.Cert | b64enc | quote }}
+  tls.key: {{ $cert.Key | b64enc | quote }}
+  ca.crt: {{ $trust | b64enc | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grove-gateway}
+data:
+  host: {{ $host | quote }}
+  ca.crt: |
+{{ $trust | indent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: grove-gateway}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: grove-gateway}
+rules:
+  - apiGroups: ["agents.grove"]
+    resources: ["wakedemands"]
+    verbs: ["get"]
+  - apiGroups: ["agents.grove"]
+    resources: ["wakedemands/status"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [grove-account-revisions]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  - apiGroups: [agents.grove]
+    resources: [agentruns]
+    verbs: [get, watch]
+  - apiGroups: [agents.grove]
+    resources: [agents, agentrevisions, agenttrusts, groverolebindings, grovegroups]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: grove-gateway}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: grove-gateway}
+subjects: [{kind: ServiceAccount, name: grove-gateway, namespace: {{ .Release.Namespace }}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: grove-gateway}
+spec:
+  selector: {app: grove-gateway}
+  ports:
+    - {name: stream, port: 9443, targetPort: 9443}
+{{- if $net.enabled }}
+    - {name: clients, port: 443, targetPort: 9444}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: grove-gateway}
+spec:
+  podSelector: {matchLabels: {app: grove-gateway}}
+  policyTypes: [Ingress]
+  ingress:
+{{- if $net.enabled }}
+    - from: {{ $net.allowedFrom | toJson }}
+      ports: [{port: 9444, protocol: TCP}]
+{{- end }}
+{{- range $w.clientSelectors }}
+{{- if empty . }}{{ fail "empty gateway client selector" }}{{ end }}
+    - from: [{podSelector: {matchLabels: {{ . | toJson }}}}]
+      ports: [{port: 9443, protocol: TCP}]
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: grove-gateway}
+spec:
+  replicas: {{ $w.replicas }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: grove-gateway}}
+  template:
+    metadata:
+      labels: {app: grove-gateway}
+    spec:
+      serviceAccountName: grove-gateway
+      nodeSelector: {kubernetes.io/hostname: {{ .Values.node | quote }}}
+      imagePullSecrets: {{ .Values.operator.imagePullSecrets | toJson }}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: gateway
+          image: {{ .Values.operator.image | quote }}
+          args: [gateway]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          readinessProbe: {tcpSocket: {port: 9443}, periodSeconds: 3}
+          env:
+{{- if $net.enabled }}
+{{- with $net.downloadsClaim }}
+            - {name: GROVE_DOWNLOAD_DIR, value: /downloads}
+{{- end }}
+            - {name: GROVE_NETWORK_OPERATOR, value: {{ printf "agent-operator.%s.svc.%s" .Release.Namespace .Values.clusterDomain | quote }}}
+{{- end }}
+            - {name: GROVE_SERVICES, value: {{ .Values.services | toJson | quote }}}
+            - {name: GROVE_WAKE_IDLE_SECONDS, value: {{ $w.idleSeconds | quote }}}
+            - {name: GROVE_APPLICATION_DOMAIN, value: {{ .Values.companions.domain | quote }}}
+          volumeMounts:
+{{- if $net.enabled }}
+{{- with $net.downloadsClaim }}
+            - {name: downloads, mountPath: /downloads, readOnly: true}
+{{- end }}
+            - {name: network, mountPath: /network, readOnly: true}
+            - {name: operator-ca, mountPath: /operator, readOnly: true}
+{{- end }}
+            - {name: tls, mountPath: /issuer, readOnly: true}
+            - {name: trust, mountPath: /trust, readOnly: true}
+      volumes:
+{{- if $net.enabled }}
+{{- with $net.downloadsClaim }}
+        - {name: downloads, persistentVolumeClaim: {claimName: {{ . | quote }}, readOnly: true}}
+{{- end }}
+        - {name: network, secret: {secretName: {{ $net.tlsSecret | quote }}, defaultMode: 0440}}
+        - {name: operator-ca, configMap: {name: grove-issuer, items: [{key: ca.crt, path: ca.crt}]}}
+{{- end }}
+        - {name: tls, secret: {secretName: grove-gateway-tls, defaultMode: 0440}}
+        - {name: trust, configMap: {name: grove-application-ca, items: [{key: ca.crt, path: ca.crt}]}}
+{{- end }}

@@ -1,0 +1,16 @@
+# Helm values for Grove. Replace the example host, CA, image and Secret name.
+services:
+  app: {target: agent, access: grove/direct, port: 4500, identity: none, readiness: reported}
+  multiplayer:
+    target: companion
+    identity: preamble
+    access: codex-proxy.grove/participant
+    host: collab.example.org
+    ca: "<PEM certificate>"
+    image: registry.example.org/grove/codex-proxy:0.1.0
+    kubernetesApi: true
+    secretRef: codex-proxy-collab
+    options:
+      codexVersion: "0.160.0"
+    port: 443
+    targetPort: 8443

@@ -1,0 +1,127 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "backups": {
+      "type":"object","additionalProperties":false,
+      "properties":{
+        "enabled":{"type":"boolean"},
+        "recipients":{"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^(age1[023456789acdefghjklmnpqrstuvwxyz]{58}|ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})$"}},
+        "claimName":{"type":"string","minLength":1,"maxLength":253},
+        "createClaim":{"type":"boolean"},
+        "storageClassName":{"type":"string"},
+        "size":{"type":"string","minLength":1},
+        "agentSchedules":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,
+          "required":["agentRef","schedule","timezone","retention"],
+          "properties":{
+            "agentRef":{"type":"string","minLength":1,"maxLength":253},
+            "strategy":{"type":"object","additionalProperties":false,"properties":{
+              "mode":{"enum":["Full","Differential"]},
+              "milestoneSchedule":{"type":"string","minLength":1,"maxLength":128}
+            }},
+            "consistencyPolicy":{"enum":["Live","Quiesce","Defer"]},
+            "schedule":{"type":"string","minLength":1},
+            "timezone":{"type":"string","minLength":1},
+            "suspended":{"type":"boolean"},
+            "retention":{"type":"object","additionalProperties":false,"required":["count"],"properties":{"count":{"type":"integer","minimum":1,"maximum":10000}}}
+          }
+        }},
+        "schedules":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,
+          "required":["schedule","timezone","retention"],
+          "properties":{
+            "schedule":{"type":"string","minLength":1},
+            "timezone":{"type":"string","minLength":1},
+            "suspended":{"type":"boolean"},
+            "retention":{"type":"object","additionalProperties":false,"required":["count"],"properties":{"count":{"type":"integer","minimum":1,"maximum":10000}}}
+          }
+        }}
+      }
+    },
+    "storage": {"type":"object", "properties":{
+      "mode":{"enum":["dedicated","pooled"]},
+      "shards":{"type":"object","additionalProperties":false,"required":["className","size","count","maxAgents"],"properties":{
+        "className":{"type":"string"},
+        "size":{"type":"string","pattern":"^[1-9][0-9]*(Gi|Ti)$"},
+        "count":{"type":"integer","minimum":1,"maximum":256},
+        "bootstrap":{"type":"boolean"},
+        "maxAgents":{"type":"integer","enum":[1]}
+      }}
+    }},
+    "gitea": {
+      "type":"object", "properties":{
+        "node":{"type":"string"}, "storageClassName":{"type":"string"},
+        "capacity":{"type":["null","integer"],"minimum":0},
+        "assignments":{"type":"object","additionalProperties":{"type":"string","minLength":1}},
+        "servers":{"type":"object","additionalProperties":false,
+          "patternProperties":{"^[a-z][a-z0-9-]{0,39}$":{
+            "type":"object","additionalProperties":false,
+            "required":["host","port","scheme","secret","writer"],
+            "properties":{
+              "host":{"type":"string","pattern":"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+              "port":{"type":"integer","minimum":1,"maximum":65535},
+              "scheme":{"enum":["http","https"]},
+              "readerSecret":{"type":"string","minLength":1},
+              "secret":{"type":"string","pattern":"^[a-z0-9][a-z0-9.-]*$"},
+              "writer":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$"},
+              "capacity":{"type":"integer","minimum":0}
+            }
+          }}
+        }
+      }
+    },
+    "operator": {"type": "object", "properties": {"agentLookupTimeoutSeconds":{"type":"integer","minimum":1,"maximum":4294967295},"reconcileConcurrency":{"type":"integer","minimum":1,"maximum":64},"sandboxConcurrency":{"type":"integer","minimum":1,"maximum":64},"revisionRetentionSeconds": {"type": "integer", "minimum": 0, "maximum": 2147483647}}},
+    "federation": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "publicOrigin": {"type":"string", "pattern":"^$|^https://[^/@?#[:space:]]+$"},
+        "grants": {
+          "type":"array", "items":{
+            "type":"object", "additionalProperties":false,
+            "required":["agentUid","member","audience","scopes"],
+            "properties":{
+              "agentUid":{"type":"string","pattern":"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"},
+              "member":{"enum":["agent","tools"]},
+              "audience":{"type":"string","minLength":1,"maxLength":512,"pattern":"^[^*[:space:]]+$"},
+              "scopes":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,
+                "items":{"type":"string","pattern":"^[a-zA-Z0-9.:_/-]{1,128}$"}}
+            }
+          }
+        }
+      }
+    },
+    "services": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["target", "port", "access"],
+        "properties": {
+          "target": {"type": "string", "enum": ["agent", "companion"]},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "access": {"type": "string", "pattern": "^.+/.+$"},
+          "identity": {"type": "string", "enum": ["none", "preamble"]}
+        },
+        "if": {"properties": {"target": {"const": "agent"}}},
+        "then": {
+          "additionalProperties": false,
+          "properties": {"target": {}, "port": {}, "access": {}, "identity": {"const": "none"}, "readyOnEvents": {"type": "boolean"}, "readiness": {"enum": ["automatic", "reported"]}},
+          "not": {"required": ["readiness", "readyOnEvents"], "properties": {"readiness": {"const": "reported"}, "readyOnEvents": {"const": true}}}
+        },
+        "else": {"not": {"anyOf": [{"required": ["readyOnEvents"]}, {"required": ["readiness"]}]}}
+      }
+    },
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {"type": "string", "pattern": "^https?://[^/?#@[:space:]]+(/[^?#@[:space:]]*)?$"},
+        "model": {"type": "string", "pattern": "^[^[:space:][:cntrl:]]+$", "maxLength": 256},
+        "provider": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
+        "apiKeyEnv": {"type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$", "not": {"pattern": "^GROVE_"}}
+      },
+      "dependencies": {
+        "provider": ["baseUrl", "apiKeyEnv"],
+        "apiKeyEnv": ["provider"]
+      }
+    }
+  }
+}

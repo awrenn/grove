@@ -1,0 +1,27 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: grovehomes.agents.grove
+spec:
+  group: agents.grove
+  scope: Namespaced
+  names: {kind: GroveHome, plural: grovehomes, singular: grovehome}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [agent, shard, volume, slot]
+              x-kubernetes-validations:
+                - {rule: "self == oldSelf", message: "A home allocation is immutable"}
+              properties:
+                agent: {type: string, minLength: 1, maxLength: 128}
+                volume: {type: string, minLength: 1, maxLength: 128}
+                shard: {type: integer, minimum: 0, maximum: 255}
+                slot: {type: integer, minimum: 0, maximum: 999999}

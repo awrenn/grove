@@ -1,0 +1,4 @@
+apiVersion: v2
+name: codex-proxy
+version: 0.1.0
+description: Namespaced permissions for one Codex Proxy companion

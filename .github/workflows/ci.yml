@@ -1,0 +1,61 @@
+name: Grove checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      RUSTUP_TOOLCHAIN: 1.92.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust and Helm
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component clippy
+          curl -fsSL https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz -o "$RUNNER_TEMP/helm.tgz"
+          echo "759c656fbd9c11e6a47784ecbeac6ad1eb16a9e76d202e51163ab78504848862  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/helm.tgz" linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install PyYAML==6.0.2
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - run: make lint
+      - run: make test
+      - name: Exercise the CLI and gateway over TLS
+        run: |
+          cargo build --locked --manifest-path agent-tui/Cargo.toml --bin grove
+          GROVE_TEST_CLI="$CARGO_TARGET_DIR/debug/grove" cargo test --locked --manifest-path agent-operator/controller/Cargo.toml network_cli_enrollment -- --ignored
+      - name: Package and render the standalone example
+        run: make check-package
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make verify
+  harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the example harness without a model or cluster
+        run: |
+          docker build -t grove-harness:test -f examples/codex/Containerfile examples/codex
+          docker run --rm --network none -v "$PWD/examples/codex:/tests:ro" -w /tests --entrypoint python grove-harness:test -B -m unittest -v

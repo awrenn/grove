@@ -1,0 +1,36 @@
+{{- $uid := required "Set agentUid" .Values.agentUid }}
+{{- $name := default "multiplayer" .Values.companion }}
+{{- if not (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" $uid) }}{{ fail "Invalid Agent UID" }}{{ end }}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" $name) }}{{ fail "Invalid companion" }}{{ end }}
+{{- $sa := printf "companion-%s.%s" $uid $name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $sa }}, namespace: {{ .Release.Namespace }}}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: {{ $sa }}, namespace: {{ .Release.Namespace }}}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [grove-account-revisions]
+    verbs: [list, watch]
+  - apiGroups: [agents.grove]
+    resources: [agenttrusts]
+    resourceNames: [{{ $uid | quote }}]
+    verbs: [list, watch]
+  - apiGroups: [agents.grove]
+    resources: [groverolebindings, grovegroups]
+    verbs: [list, watch]
+  - apiGroups: [codex-proxy.grove]
+    resources: [codexaccesses]
+    resourceNames: [{{ $uid | quote }}]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: {{ $sa }}, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $sa }}, namespace: {{ .Release.Namespace }}}

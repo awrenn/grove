@@ -1,0 +1,292 @@
+{{- if not (kindIs "bool" .Values.isolation.defaultSecure) }}
+{{- fail "isolation.defaultSecure must be a boolean" }}
+{{- end }}
+{{- if not (kindIs "string" .Values.isolation.secureRuntimeClass) }}
+{{- fail "isolation.secureRuntimeClass must be a string" }}
+{{- end }}
+{{- if and .Values.isolation.defaultSecure (not (trim .Values.isolation.secureRuntimeClass)) }}
+{{- fail "isolation.defaultSecure requires isolation.secureRuntimeClass" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
+rules:
+{{- if .Values.backups.enabled }}
+  - apiGroups: [agents.grove]
+    resources: [grovebackups]
+    verbs: [get, list, watch]
+  - apiGroups: [agents.grove]
+    resources: [groveagentbackups]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [agents.grove]
+    resources: [grovebackups/status, groveagentbackups/status]
+    verbs: [patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get, list, watch, create, patch]
+{{- end }}
+  {{- if eq .Values.storage.mode "pooled" }}
+  - apiGroups: [agents.grove]
+    resources: [grovehomes]
+    verbs: [get, create, patch]
+  {{- end }}
+{{- if .Values.wakeGateway.enabled }}
+  - apiGroups: ["agents.grove"]
+    resources: ["wakedemands"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+{{- end }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [grove-account-revisions]
+    verbs: [patch]
+{{- with .Values.operator.extraRules }}
+{{ toYaml . | indent 2 }}
+{{- end }}
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods, services]
+    verbs: [get, create, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [agents.x-k8s.io]
+    resources: [sandboxes]
+    verbs: [get, list, watch]
+  - apiGroups: [agents.grove]
+    resources: [groverolebindings, grovegroups]
+    verbs: [get, list, watch]
+  - apiGroups: [agents.grove]
+    resources: [agenttrusts]
+    verbs: [get, list, watch, create, update]
+  - apiGroups: [agents.grove]
+    resources: [agentrevisions]
+    verbs: [get, create, delete]
+  - apiGroups: [agents.grove]
+    resources: [agents, agentruns, agentschedules]
+    verbs: [get, list, watch, create, patch, update]
+  - apiGroups: [agents.grove]
+    resources: [agents, agentschedules]
+    verbs: [delete]
+  - apiGroups: [agents.grove]
+    resources: [agents/status, agentruns/status, agentschedules/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
+subjects: [{kind: ServiceAccount, name: agent-operator, namespace: {{ .Release.Namespace }}}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent-operator}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: agent-operator-state, annotations: {"helm.sh/resource-policy": keep}, namespace: {{ .Release.Namespace }}}
+spec:
+{{ include "grove.claimClass" (dict "namespace" .Release.Namespace "name" "agent-operator-state" "class" (.Values.storage.className)) | indent 2 }}
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: {{ .Values.storage.state | quote }}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
+spec:
+  selector: {app: agent-operator}
+  ports:
+    - {name: api, port: 8080}
+    - {name: discovery, port: 9443}
+{{- if .Values.wakeGateway.network.enabled }}
+    - {name: clients, port: 9103}
+{{- end }}
+    - {name: metrics, port: 9098}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
+spec:
+  podSelector: {matchLabels: {app: agent-operator}}
+  policyTypes: [Ingress]
+  ingress:
+{{- if .Values.wakeGateway.network.enabled }}
+    - from: [{podSelector: {matchLabels: {app: grove-gateway}}}]
+      ports: [{port: 9103, protocol: TCP}]
+{{- end }}
+{{- with .Values.operator.extraIngress }}
+{{ toYaml . | indent 4 }}
+{{- end }}
+    - from:
+        - podSelector: {matchLabels: {openshell.ai/boundary-role: supervisor}}
+      ports: [{port: 8080, protocol: TCP}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: agent-operator}}
+  template:
+    metadata:
+      labels: {app: agent-operator}
+      annotations:
+        configuration: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum | quote }}
+{{- if .Values.openshell.enabled }}
+        gateway-configuration: {{ .Values.openshell.gatewayConfig | toJson | sha256sum | quote }}
+{{- end }}
+    spec:
+      imagePullSecrets: {{ .Values.operator.imagePullSecrets | toJson }}
+      serviceAccountName: agent-operator
+      nodeSelector: {kubernetes.io/hostname: {{ .Values.node | quote }}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+{{- if .Values.openshell.enabled }}
+      initContainers:
+        - name: workspace
+          image: {{ .Values.operator.image | quote }}
+          command: ["/bin/sh","-ec"]
+          args:
+            - |
+              base="$HOME/.config/openshell/gateways/grove"
+              mkdir -p "$base"
+              ln -sfn /tls "$base/mtls"
+              /tools/openshell gateway add --name grove --local "$GATEWAY"
+              if ! /tools/openshell --gateway grove workspace get "$WORKSPACE"; then
+                /tools/openshell --gateway grove workspace create --name "$WORKSPACE"
+              fi
+              /tools/openshell --gateway grove workspace get "$WORKSPACE"
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          env:
+            - {name: HOME, value: /tmp/bootstrap}
+            - {name: GATEWAY, value: {{ include "grove.gateway" . | quote }}}
+            - {name: WORKSPACE, value: {{ .Values.workspace | quote }}}
+          volumeMounts:
+            - {name: cli-auth, mountPath: /tls, readOnly: true}
+{{- end }}
+      containers:
+        - name: controller
+          image: &groveImage {{ required "Set operator.image" .Values.operator.image | quote }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /health, port: 8080}}
+          env:
+            - {name: GROVE_RECONCILE_CONCURRENCY, value: {{ .Values.operator.reconcileConcurrency | default 8 | quote }}}
+            - {name: GROVE_AGENT_LOOKUP_TIMEOUT_SECONDS, value: {{ .Values.operator.agentLookupTimeoutSeconds | default 60 | quote }}}
+            - {name: GROVE_REVISION_RETENTION_SECONDS, value: {{ .Values.operator.revisionRetentionSeconds | quote }}}
+            - {name: GROVE_SERVICES, value: {{ .Values.services | toJson | quote }}}
+{{- if .Values.wakeGateway.enabled }}
+            - {name: GROVE_WAKE_IDLE_SECONDS, value: {{ .Values.wakeGateway.idleSeconds | quote }}}
+{{- end }}
+{{- with .Values.operator.extraEnv }}
+{{ toYaml . | indent 12 }}
+{{- end }}
+{{- with .Values.inference }}
+            - name: GROVE_INFERENCE
+              value: {{ . | mustToJson | quote }}
+{{- end }}
+            - {name: GROVE_GATEWAY_SERVICE, value: {{ include "grove.gatewayService" . | quote }}}
+            - {name: GROVE_GATEWAY_POD_PORT, value: {{ if .Values.openshell.enabled }}{{ .Values.openshell.service.port | quote }}{{ else }}{{ .Values.gatewayPodPort | quote }}{{ end }}}
+            - name: GROVE_CATALOG
+              value: {{ dict "capabilities" .Values.operator.capabilities "profiles" .Values.operator.profiles | mustToJson | quote }}
+{{- if and (or .Values.federation.grants .Values.federation.publicOrigin) (not .Values.issuer.enabled) }}
+{{- fail "Federation requires issuer.enabled" }}
+{{- end }}
+{{- with .Values.operator.oidcProviders }}
+{{- range $name, $provider := . }}
+{{- if not (and (hasPrefix "https://" ($provider.issuer | default "")) $provider.clientId) }}{{ fail "Each OIDC provider needs an HTTPS issuer and clientId" }}{{ end }}
+{{- end }}
+            - {name: GROVE_OIDC_PROVIDERS, value: {{ . | mustToJson | quote }}}
+{{- end }}
+            - {name: GROVE_FEDERATION_GRANTS, value: {{ .Values.federation.grants | mustToJson | quote }}}
+{{- with .Values.federation.publicOrigin }}
+            - {name: GROVE_FEDERATION_BASE, value: {{ . | quote }}}
+{{- end }}
+{{- if .Values.issuer.enabled }}
+{{- if .Values.wakeGateway.network.enabled }}
+            - {name: GROVE_NETWORK_CLIENTS, value: "true"}
+{{- end }}
+            - name: GROVE_ISSUER
+              valueFrom: {configMapKeyRef: {name: grove-issuer, key: issuer, optional: false}}
+{{- end }}
+            - name: GROVE_WORKSPACE_ACCESS
+              value: {{ ternary "enabled" "disabled" .Values.allowWorkspaceAccess | quote }}
+{{- if .Values.bootstrap.useExistingSecret }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace .Values.bootstrap.secret }}
+{{- if and $existing (lt (len ($existing.data.token | default "" | b64dec)) 32) }}{{ fail "Bootstrap token must be at least 32 bytes" }}{{ end }}
+{{- end }}
+            - name: GROVE_BOOTSTRAP_SECRET
+              valueFrom: {secretKeyRef: {name: {{ .Values.bootstrap.secret | quote }}, key: token}}
+{{- with .Values.companions.domain }}
+            - {name: GROVE_SHARED_CLIENTS, value: {{ $.Values.companions.sharedClients | toJson | quote }}}
+            - {name: GROVE_APPLICATION_DOMAIN, value: {{ . | quote }}}
+{{- end }}
+            - {name: GROVE_IMAGE, value: *groveImage}
+{{- if .Values.backups.enabled }}
+            - name: GROVE_BACKUP
+              value: {{ dict "image" .Values.operator.image "imagePullSecrets" .Values.operator.imagePullSecrets "node" .Values.node "claimName" .Values.backups.claimName "recipients" .Values.backups.recipients | toJson | quote }}
+{{- end }}
+            - {name: GROVE_DEFAULT_SECURE, value: {{ .Values.isolation.defaultSecure | quote }}}
+            - {name: GROVE_SECURE_RUNTIME_CLASS, value: {{ .Values.isolation.secureRuntimeClass | quote }}}
+            - {name: SHARED_MIRRORS, value: directory}
+            - {name: HOME, value: /profile}
+            - {name: GROVE_SANDBOX_CONCURRENCY, value: {{ .Values.operator.sandboxConcurrency | quote }}}
+            - {name: GROVE_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+            - {name: GROVE_PULL_SECRETS, value: {{ .Values.operator.imagePullSecrets | toJson | quote }}}
+            - {name: WORKSPACE, value: {{ .Values.workspace | quote }}}
+            - {name: GATEWAY, value: {{ include "grove.gateway" . | quote }}}
+          volumeMounts:
+            - {name: gateway-config, mountPath: /gateway-config, readOnly: true}
+            - {name: issuer, mountPath: /issuer, readOnly: true}
+            - {name: state, mountPath: /data}
+            - {name: application, mountPath: /application, readOnly: true}
+            - {name: writer, mountPath: /writer, readOnly: true}
+            {{- range $id, $server := .Values.gitea.servers }}
+            - {name: writer-{{ $id }}, mountPath: /writers/{{ $id }}, readOnly: true}
+            {{- end }}
+            {{- if .Values.gitea.reader.enabled }}
+            - {name: memory-reader, mountPath: /memory-reader, readOnly: true}
+            {{- range $id, $server := .Values.gitea.servers }}
+            - {name: memory-reader-{{ $id }}, mountPath: /memory-readers/{{ $id }}, readOnly: true}
+            {{- end }}
+            {{- end }}
+            - {name: profile, mountPath: /profile}
+            - {name: tmp, mountPath: /tmp}
+            - {name: cli-auth, mountPath: /tls, readOnly: true}
+            - {name: framework, mountPath: /framework, readOnly: true}
+      volumes:
+        - {name: gateway-config, configMap: {name: {{ .Values.gatewayConfigMap | default (printf "%s-config" (include "grove.gatewayService" .)) | quote }}, items: [{key: gateway.toml, path: gateway.toml}]}}
+        - {name: issuer, secret: {secretName: grove-issuer, optional: true, defaultMode: 0440}}
+        {{- if .Values.gitea.reader.enabled }}
+        - {name: memory-reader, secret: {secretName: {{ .Values.gitea.reader.secret | quote }}, defaultMode: 0440}}
+        {{- range $id, $server := .Values.gitea.servers }}
+        - {name: memory-reader-{{ $id }}, secret: {secretName: {{ $server.readerSecret | quote }}, defaultMode: 0440}}
+        {{- end }}
+        {{- end }}
+        - {name: application, configMap: {name: grove-application-ca}}
+        - {name: writer, secret: {secretName: {{ .Values.gitea.secret | quote }}, defaultMode: 0440}}
+        {{- range $id, $server := .Values.gitea.servers }}
+        - {name: writer-{{ $id }}, secret: {secretName: {{ $server.secret | quote }}, defaultMode: 0440}}
+        {{- end }}
+        - {name: state, persistentVolumeClaim: {claimName: agent-operator-state}}
+        - {name: profile, emptyDir: {medium: Memory}}
+        - {name: tmp, emptyDir: {}}
+        - {name: cli-auth, secret: {secretName: {{ include "grove.gatewayClientSecret" . | quote }}, defaultMode: 0440}}
+        - name: framework
+          configMap:
+            name: grove-runtime
+            items:
+              - {key: pairs.json, path: pairs.json}
+              - {key: grove-runtime.yaml, path: grove-runtime.yaml}
+              - {key: agent-operator.yaml, path: agent-operator.yaml}

@@ -1,0 +1,11 @@
+FROM --platform=$BUILDPLATFORM python:3.14-slim AS download
+ARG TARGETARCH
+COPY prepare.py /
+RUN mkdir -p /opt/grove && python /prepare.py "$TARGETARCH"
+
+FROM python:3.14-slim
+RUN python -m pip install --no-cache-dir --only-binary=:all: websocket-client==1.9.0 websockets==15.0.1 'PyJWT[crypto]==2.12.1'
+COPY --from=download /opt/grove /opt/grove
+COPY harness.py workload_listener.py /opt/grove/
+USER 10001:10001
+CMD ["/usr/local/bin/python3.14", "-IB", "/opt/grove/harness.py"]

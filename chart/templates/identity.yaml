@@ -1,0 +1,47 @@
+{{- if not .Values.bootstrap.useExistingSecret }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace .Values.bootstrap.secret -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.bootstrap.secret | quote }}
+type: Opaque
+data:
+{{- if $old }}
+{{- if lt (len ($old.data.token | default "" | b64dec)) 32 }}{{ fail "Bootstrap token must be at least 32 bytes" }}{{ end }}
+  token: {{ $old.data.token | quote }}
+{{- else }}
+  token: {{ randAlphaNum 48 | b64enc | quote }}
+{{- end }}
+{{- end }}
+{{- if and .Values.issuer.enabled (not .Values.issuer.useExisting) }}
+{{- $host := printf "agent-operator.%s.svc.%s" .Release.Namespace .Values.clusterDomain }}
+{{- $oldTLS := lookup "v1" "Secret" .Release.Namespace "grove-issuer" }}
+{{- $trust := "" }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grove-issuer
+type: kubernetes.io/tls
+data:
+{{- if $oldTLS }}
+{{- $trust = index $oldTLS.data "ca.crt" | b64dec }}
+{{ toYaml $oldTLS.data | indent 2 }}
+{{- else }}
+{{- $ca := genCA "grove-discovery" 3650 }}
+{{- $cert := genSignedCert $host nil (list $host) 825 $ca }}
+{{- $trust = $ca.Cert }}
+  ca.crt: {{ $ca.Cert | b64enc | quote }}
+  tls.crt: {{ $cert.Cert | b64enc | quote }}
+  tls.key: {{ $cert.Key | b64enc | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grove-issuer
+data:
+  ca.crt: |
+{{ $trust | indent 4 }}
+  issuer: https://{{ $host }}:9443
+{{- end }}

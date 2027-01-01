@@ -1,0 +1,26 @@
+# Disposable release only. Pass a node, operator, tools and Python image.
+# Set agent.command[3] from e2e/pooled_probe.py using Helm --set-file.
+workspace: pooled
+storage:
+  mode: pooled
+  className: local-path
+  shards:
+    className: local-path
+    count: 2
+    size: 1Gi
+    maxAgents: 1
+    bootstrap: true
+gitea:
+  enabled: true
+  size: 1Gi
+openshell:
+  enabled: true
+  gatewayConfig:
+    openshell.drivers.kubernetes:
+      workspace_storage_class: local-path
+      workspace_default_storage_size: 1Gi
+  server:
+    dataStorageClass: local-path
+agent:
+  binaries: [/usr/local/bin/python3.14]
+  command: [/usr/local/bin/python3.14, -IBu, -c, ""]

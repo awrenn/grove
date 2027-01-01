@@ -1,0 +1,34 @@
+{{- if lt (int .Values.replicas) 3 }}{{ fail "Use at least three host replicas for Grove RBD" }}{{ end }}
+apiVersion: ceph.rook.io/v1
+kind: CephBlockPool
+metadata:
+  namespace: {{ .Release.Namespace }}
+  name: {{ required "Set pool" .Values.pool | quote }}
+  annotations: {"helm.sh/resource-policy": keep}
+spec:
+  failureDomain: host
+  replicated:
+    size: {{ int .Values.replicas }}
+    requireSafeReplicaSize: true
+  parameters:
+    min_size: {{ sub (int .Values.replicas) 1 | quote }}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ required "Set storageClass" .Values.storageClass | quote }}
+  annotations: {"helm.sh/resource-policy": keep}
+provisioner: {{ default (printf "%s.rbd.csi.ceph.com" .Release.Namespace) .Values.provisioner | quote }}
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  clusterID: {{ .Release.Namespace | quote }}
+  pool: {{ .Values.pool | quote }}
+  imageFormat: "2"
+  imageFeatures: layering,exclusive-lock,object-map,fast-diff
+  csi.storage.k8s.io/fstype: ext4
+  {{- range $op := list "provisioner" "controller-expand" "controller-publish" "node-stage" }}
+  csi.storage.k8s.io/{{ $op }}-secret-name: {{ ternary "rook-csi-rbd-node" "rook-csi-rbd-provisioner" (eq $op "node-stage") }}
+  csi.storage.k8s.io/{{ $op }}-secret-namespace: {{ $.Release.Namespace | quote }}
+  {{- end }}

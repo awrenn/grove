@@ -1,0 +1,30 @@
+# Hold the deny rule even while a companion is starting or terminating.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: grove-companion-egress}
+spec:
+  podSelector:
+    matchExpressions: [{key: workloads.grove/companion, operator: Exists}]
+  policyTypes: [Egress]
+  egress: []
+{{- with .Values.companions.kubernetesApiEndpoints }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: grove-companion-api}
+spec:
+  podSelector:
+    matchLabels: { workloads.grove/kubernetes-api: "true"}
+    matchExpressions: [{key: workloads.grove/companion, operator: Exists}]
+  policyTypes: [Egress]
+  egress:
+{{- range . }}
+{{- $ip := required "Set the API endpoint IP" .ip }}
+{{- if or (not (regexMatch "^[0-9a-fA-F.:]+$" $ip)) (not (and (ge (int .port) 1) (le (int .port) 65535))) }}
+{{- fail "Expected a single API IP and TCP port" }}
+{{- end }}
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/%s" $ip (ternary "128" "32" (contains ":" $ip)) | quote }}}
+      ports: [{port: {{ int .port }}, protocol: TCP}]
+{{- end }}
+{{- end }}

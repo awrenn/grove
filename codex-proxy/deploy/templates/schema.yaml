@@ -1,0 +1,3 @@
+{{- if .Values.renderSchema }}
+{{ .Files.Get "crds.yaml" }}
+{{- end }}

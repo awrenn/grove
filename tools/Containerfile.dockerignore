@@ -1,0 +1,5 @@
+**
+!agent-operator/Cargo.*
+!agent-operator/src/**
+!tools/Cargo.*
+!tools/src/**

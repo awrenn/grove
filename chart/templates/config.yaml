@@ -1,0 +1,116 @@
+{{- $v := .Values -}}
+{{- range $service := $v.services -}}
+{{- if and (eq $service.target "companion") (ne (dig "app" "target" "" $v.services) "agent") -}}
+{{- fail "Companions require services.app.target=agent" -}}
+{{- end -}}
+{{- end -}}
+{{- $workspace := required "Set workspace to a dedicated OpenShell workspace" $v.workspace -}}
+{{- $base := printf "%s.svc.%s" .Release.Namespace $v.clusterDomain -}}
+{{- $operator := printf "agent-operator.%s" $base -}}
+{{- if or (and $v.companions.domain (ne $v.companions.domain $base)) (gt (len $workspace) 19) (not (regexMatch "^[a-z][a-z0-9-]*$" $workspace)) }}
+{{- fail "Direct MCP requires companions.domain matching the namespace service DNS suffix and a workspace starting with a letter of at most 19 characters" }}
+{{- end }}
+{{- if $v.openshell.enabled }}
+{{- $gateway := index $v.openshell.gatewayConfig "openshell.gateway" | default dict }}
+{{- if $gateway.enable_gateway_service_routing }}{{ fail "Disable gateway service routing for direct MCP" }}{{ end }}
+{{- if ne (default "readable" $gateway.service_hostname_format) "readable" }}{{ fail "Use readable OpenShell service hostnames for direct MCP" }}{{ end }}
+{{- $app := index $v.openshell.gatewayConfig "openshell.supervisor.app_listener" | default dict }}
+{{- if ne (int $app.port) 9443 }}{{ fail "Direct MCP requires the dedicated listener on port 9443" }}{{ end }}
+{{- $network := index $v.openshell.gatewayConfig "openshell.supervisor.network" | default dict }}
+{{- if not $network.additional_ca_bundle }}{{ fail "Configure the OpenShell supervisor destination CA for direct MCP" }}{{ end }}
+{{- end }}
+{{- if $v.tools.configuration }}
+{{- if $v.tools.additionalServer }}{{ fail "Configure additionalServer inside pairs.json when using tools.configuration" }}{{ end }}
+{{- $settings := required "Supply tools.configuration[pairs.json]" (index $v.tools.configuration "pairs.json") | mustFromJson }}
+{{- if ne $settings.workspace $workspace }}{{ fail "Tools configuration workspace mismatch" }}{{ end }}
+{{- if ne (default "" $settings.directMcpDomain) $base }}{{ fail "Tools configuration direct MCP domain mismatch" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grove-runtime}
+data:
+  {{- $custom := deepCopy $v.tools.configuration }}
+  {{- if $v.gitea.reader.enabled }}
+  {{- $_ := set $settings "memoryReader" $v.gitea.reader.username }}
+  {{- else }}
+  {{- $_ := unset $settings "memoryReader" }}
+  {{- end }}
+  {{- $_ := set $custom "pairs.json" ($settings | mustToJson) }}
+  {{- toYaml $custom | nindent 2 }}
+{{- else }}
+{{- $runtime := .Files.Get "files/grove-runtime.yaml" | fromYaml -}}
+{{- $control := .Files.Get "files/agent-operator.yaml" | fromYaml -}}
+{{- $bins := list -}}
+{{- range $path := $v.agent.binaries }}{{ $bins = append $bins (dict "path" $path) }}{{ end -}}
+{{- if empty $bins }}{{ fail "Set agent.binaries" }}{{ end -}}
+{{- if $v.storage.shards.bootstrap }}
+{{- if not (hasPrefix "/" (first $v.agent.command)) }}{{ fail "Static handoff requires an absolute agent executable" }}{{ end }}
+{{- $_ := set $runtime "binaries" (append $bins (dict "path" "/opt/grove-init")) -}}
+{{- else }}
+{{- $_ := set $runtime "binaries" $bins -}}
+{{- end -}}
+{{- $_ := set $control "binaries" (list (dict "path" $v.tools.binary)) -}}
+{{- $_ := set (index $runtime.endpoints 0) "host" $operator -}}
+{{- $_ := set (index $control.endpoints 0) "host" $operator -}}
+{{- $profiles := dict "grove-runtime" $runtime "agent-operator" $control "memory-git" (.Files.Get "files/memory-git.yaml" | fromYaml) -}}
+{{- range $key,$provider := $v.tools.providers -}}
+{{- if or (hasKey $profiles $key) (ne $provider.id $key) (hasPrefix "memory-" $key) }}{{ fail "Invalid provider" }}{{ end -}}
+{{- $_ := set $profiles $key $provider -}}
+{{- end -}}
+{{- $bindings := dict -}}
+{{- range $name,$plugin := $v.tools.extensions -}}
+{{- if or (not (regexMatch "^[a-z]+$" $name)) (has $name (list "agents" "memory")) (hasKey $bindings $plugin.capability) }}{{ fail "Invalid extension binding" }}{{ end -}}
+{{- range $provider := $plugin.providers }}{{ if not (hasKey $v.tools.providers $provider) }}{{ fail "Unknown extension provider" }}{{ end }}{{ end -}}
+{{- $_ := set $bindings (required "Extension needs a capability" $plugin.capability) $name -}}
+{{- end -}}
+{{- $policy := .Files.Get "files/policy.yaml" | fromYaml -}}
+{{- if eq $v.storage.mode "pooled" }}
+{{- $_ := set $policy.landlock "compatibility" "hard_requirement" -}}
+{{- end }}
+{{- $toolsPolicy := deepCopy $policy -}}
+{{- $_ := set $toolsPolicy.filesystem_policy "read_write" (list "/tmp" "/dev/null" "/dev/urandom" "/sandbox/data/memory" "/history") -}}
+{{- $servers := dict -}}
+{{- range $id, $server := $v.gitea.servers -}}
+{{- $_ := set $servers $id (omit $server "secret" "readerSecret") -}}
+{{- end -}}
+{{- $settings := dict "giteaServers" $servers "giteaAssignments" $v.gitea.assignments "giteaCapacity" $v.gitea.capacity "workspace" $workspace "node" (required "Set node to the storage node" $v.node)
+ "homeStorageClass" $v.storage.className "homeSize" $v.storage.home "runtime" "" "template" ""
+ "image" (required "Set agent.image" $v.agent.image) "entrypoint" $v.agent.command
+ "inference" (omit $v.inference "model") "agentBinaries" $bins "agentNetwork" $v.agent.network "toolsImage" (required "Set tools.image" $v.tools.image)
+ "toolsEntrypoint" $v.tools.command "extensions" $v.tools.extensions "toolBindings" $bindings "providers" $profiles
+ "operatorURL" (printf "http://%s:8080/v1/call" $operator) "runtimeURL" (printf "http://%s:8080/v1/runtime" $operator)
+ "policy" $policy "toolsPolicy" $toolsPolicy "giteaScheme" $v.gitea.scheme "giteaHost" (include "grove.gitea" .) "giteaPort" $v.gitea.port "writer" $v.gitea.writer "bindings" $v.operator.bindings "historyConfigMaps" $v.operator.historyConfigMaps
+ "repositoryUrl" (printf "%s://%s:%d" $v.gitea.scheme (include "grove.gitea" .) (int $v.gitea.port)) -}}
+{{- if $v.gitea.reader.enabled }}
+{{- $_ := set $settings "memoryReader" $v.gitea.reader.username }}
+{{- end }}
+{{- if eq $v.storage.mode "pooled" }}
+{{- $_ := set $settings "pool" $v.storage.shards }}
+{{- end }}
+{{- $audit := $v.tools.audit -}}
+{{- if not (kindIs "bool" $audit.enabled) }}{{ fail "tools.audit.enabled must be a boolean" }}{{ end -}}
+{{- if and $audit.enabled $audit.sink }}
+{{- $sink := $audit.sink -}}
+{{- if ne $sink.type "s3" }}{{ fail "Unsupported tools.audit.sink.type" }}{{ end -}}
+{{- if not (hasKey $v.tools.providers (required "Set tools.audit.sink.provider" $sink.provider)) }}{{ fail "Unknown audit provider" }}{{ end -}}
+{{- if not (regexMatch "^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$" (required "Set tools.audit.sink.endpoint" $sink.endpoint)) }}{{ fail "Set an HTTPS audit endpoint" }}{{ end -}}
+{{- if not (regexMatch "^[a-z0-9-]+$" (required "Set tools.audit.sink.bucket" $sink.bucket)) }}{{ fail "Invalid audit bucket" }}{{ end -}}
+{{- end }}
+{{- $_ := set $settings "audit" $audit -}}
+{{- with $v.tools.additionalServer }}
+{{- $name := required "Set additionalServer.name" .name }}
+{{- $cap := required "Set additionalServer.capability" .capability }}
+{{- if or (not (regexMatch "^[a-z]+$" $name)) (has $name (list "agents" "grove" "memory")) (hasKey $bindings $cap) (hasKey $v.tools.extensions $name) .inventory (not .image) (not .command) }}{{ fail "Invalid additional server" }}{{ end }}
+{{- range .providers }}{{ if not (hasKey $v.tools.providers .) }}{{ fail "Unknown additional server provider" }}{{ end }}{{ end }}
+{{- $_ := set $bindings $cap $name }}
+{{- $_ := set $settings "additionalServer" . }}
+{{- end }}
+{{- $_ := set $settings "directMcpDomain" $base }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: grove-runtime}
+data:
+  pairs.json: {{ $settings | mustToJson | quote }}
+  agent-operator.yaml: {{ $control | toJson | quote }}
+  grove-runtime.yaml: {{ $runtime | toJson | quote }}
+
+{{- end }}

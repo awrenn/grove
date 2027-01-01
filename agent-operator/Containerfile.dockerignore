@@ -1,0 +1,7 @@
+**
+!agent-operator/src/**
+!agent-operator/Cargo.*
+!agent-operator/controller/Cargo.*
+!agent-operator/controller/src/**
+!grove-init/Cargo.*
+!grove-init/src/**

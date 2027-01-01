@@ -1,0 +1,14 @@
+apiVersion: agents.grove/v1alpha1
+kind: Agent
+metadata:
+  name: shared-coding
+  labels:
+    collaboration: shared-coding
+  finalizers: [agents.grove/retain]
+spec:
+  owner: "<shepherd-agent-uid>"
+  definition:
+    instructions: "Assist the participants with their shared coding project."
+  runtime:
+    mode: OnDemand
+  services: [multiplayer]

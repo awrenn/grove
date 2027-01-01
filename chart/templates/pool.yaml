@@ -1,0 +1,92 @@
+{{- if and .Values.storage.shards.bootstrap (ne .Values.storage.mode "pooled") }}
+{{- fail "Static handoff requires pooled storage" }}
+{{- end }}
+{{- if eq .Values.storage.mode "pooled" }}
+{{- if or .Values.tools.configuration .Values.operator.bindings }}
+{{- fail "Pooled homes require the built-in controller and dynamically allocated homes" }}
+{{- end }}
+{{- $pool := .Values.storage.shards }}
+{{- $class := required "Set storage.shards.className to a dedicated RWO filesystem StorageClass" $pool.className }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: grove-storage}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: grove-storage}
+rules:
+  - apiGroups: [agents.grove]
+    resources: [grovehomes]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get]
+    resourceNames:
+    {{- range $i := until (int $pool.count) }}
+      - grove-homes-{{ $i }}
+    {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: grove-storage}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: grove-storage}
+subjects:
+  - {kind: ServiceAccount, name: grove-storage, namespace: {{ .Release.Namespace }}}
+{{- range $i := until (int $pool.count) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grove-homes-{{ $i }}
+  annotations: {"helm.sh/resource-policy": keep}
+  labels:
+    agents.grove/shard: {{ $i | quote }}
+    openshell.ai/sandbox-attachable: "true"
+    openshell.ai/sandbox-attachable-workspace: {{ $.Values.workspace | quote }}
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  storageClassName: {{ $class | quote }}
+  resources: {requests: {storage: {{ $pool.size | quote }}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: grove-storage-{{ $i }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: grove-storage-{{ $i }}}}
+  template:
+    metadata:
+      labels: {app: grove-storage-{{ $i }}}
+      annotations:
+        grove/config: {{ include (print $.Template.BasePath "/config.yaml") $ | sha256sum }}
+    spec:
+      serviceAccountName: grove-storage
+      nodeSelector: {kubernetes.io/hostname: {{ $.Values.node | quote }}}
+      {{- with $.Values.operator.imagePullSecrets }}
+      imagePullSecrets: {{ toJson . }}
+      {{- end }}
+      containers:
+        - name: storage
+          image: {{ $.Values.operator.image | quote }}
+          args: [storage-node]
+          env:
+            - {name: GROVE_SHARD, value: {{ $i | quote }}}
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE]}
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: shard, mountPath: /shard}
+            - {name: settings, mountPath: /framework, readOnly: true}
+      volumes:
+        - {name: shard, persistentVolumeClaim: {claimName: grove-homes-{{ $i }}}}
+        - name: settings
+          configMap:
+            name: grove-runtime
+            items: [{key: pairs.json, path: pairs.json}]
+{{- end }}
+{{- end }}

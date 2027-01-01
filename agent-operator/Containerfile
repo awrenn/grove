@@ -1,0 +1,43 @@
+FROM --platform=$BUILDPLATFORM rust:1.100-bookworm AS launcher
+ARG TARGETARCH
+WORKDIR /launcher
+COPY grove-init/Cargo.* ./
+COPY grove-init/src ./src
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+RUN case "$TARGETARCH" in arm64) arch=aarch64 ;; amd64) arch=x86_64 ;; *) exit 1 ;; esac && \
+    target=$arch-unknown-linux-musl && rustup target add "$target" && \
+    cargo build --release --locked --target "$target" && cp "target/$target/release/grove-init" /grove-init && \
+    readelf -lW -dW /grove-init >/tmp/headers && ! grep -Eq 'INTERP|NEEDED' /tmp/headers
+
+FROM --platform=$BUILDPLATFORM rust:1.92-bookworm AS build
+ARG TARGETARCH
+ARG BUILDARCH
+RUN case "$TARGETARCH" in \
+    arm64) arch=aarch64 ;; amd64) arch=x86_64 ;; *) exit 1 ;; esac && \
+    if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
+        apt-get update && apt-get install --no-install-recommends -y gcc-$arch-linux-gnu libc6-dev-$TARGETARCH-cross && \
+        rustup target add $arch-unknown-linux-gnu; fi && echo $arch-unknown-linux-gnu > /target-triple
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc CARGO_BUILD_JOBS=4
+WORKDIR /src
+COPY agent-operator/Cargo.toml agent-operator/Cargo.lock agent-operator/
+COPY agent-operator/src agent-operator/src
+COPY agent-operator/controller/Cargo.* agent-operator/controller/
+COPY agent-operator/controller/src agent-operator/controller/src
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/agent-operator/controller/target touch agent-operator/src/*.rs agent-operator/controller/src/*.rs && cargo build --target "$(cat /target-triple)" --release --locked --manifest-path agent-operator/controller/Cargo.toml && cp agent-operator/controller/target/$(cat /target-triple)/release/agent-controller /agent-controller
+
+FROM build AS cli-arm64
+ADD --checksum=sha256:e6f350c18270e96a6eea9a1c921b2a76f4280f1ee399f7248118e21bd3b4a1f0 https://github.com/ai-openshell/openshell/releases/download/v0.1.14/openshell-aarch64-unknown-linux-musl.tar.gz /cli.tgz
+FROM build AS cli-amd64
+ADD --checksum=sha256:227cdf8cc2f02441002e8a4d5a85292acc2ee2dc83446233e6f14f57f64dbfbb https://github.com/ai-openshell/openshell/releases/download/v0.1.14/openshell-x86_64-unknown-linux-musl.tar.gz /cli.tgz
+FROM cli-${TARGETARCH} AS cli
+RUN tar -C / -xzf /cli.tgz openshell
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install --no-install-recommends -y age ca-certificates zlib1g libgcc-s1 git && rm -r /var/lib/apt/lists/*
+COPY --from=launcher /grove-init /usr/local/bin/grove-init
+COPY --from=build /agent-controller /usr/local/bin/
+COPY --from=cli /openshell /tools/openshell
+# Kubernetes may own the directory mount while the operator owns its contents.
+RUN printf '[safe]\n\tdirectory = /data/directory.git\n' >> /etc/gitconfig
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/agent-controller"]

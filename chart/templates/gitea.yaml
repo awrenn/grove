@@ -1,0 +1,180 @@
+{{- if .Values.gitea.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grove-gitea
+  annotations: {"helm.sh/resource-policy": keep}
+spec:
+{{ include "grove.claimClass" (dict "namespace" .Release.Namespace "name" "grove-gitea" "class" (default .Values.storage.className .Values.gitea.storageClassName)) | indent 2 }}
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: {{ .Values.gitea.size | quote }}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: grove-gitea}
+spec:
+  podSelector: {matchLabels: {app: grove-gitea}}
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: agent-operator}}
+        - podSelector: {matchLabels: {app: grove-bootstrap}}
+        - podSelector: {matchLabels: {openshell.ai/boundary-role: supervisor}}
+      ports: [{protocol: TCP, port: 3000}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grove-gitea
+spec:
+  selector: {app: grove-gitea}
+  ports:
+    - {name: http, port: 3000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grove-gitea
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: grove-gitea}}
+  template:
+    metadata:
+      labels: {app: grove-gitea}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/hostname: {{ default .Values.node .Values.gitea.node | quote }}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: gitea
+          image: {{ .Values.gitea.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          command: ["/usr/bin/dumb-init", "--", "/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              if [ ! -f "$GITEA_APP_INI" ]; then
+                export SECRET_KEY="$(head -c 48 /dev/urandom | base64)"
+                test -n "$SECRET_KEY"
+              fi
+              exec /usr/local/bin/docker-entrypoint.sh
+          env:
+            - {name: GITEA_APP_INI, value: /var/lib/gitea/conf/app.ini}
+            - {name: APP_NAME, value: "Grove"}
+            - {name: DB_TYPE, value: sqlite3}
+            - {name: ROOT_URL, value: "http://{{ include "grove.gitea" . }}:3000/"}
+            - {name: INSTALL_LOCK, value: "true"}
+            - {name: DISABLE_REGISTRATION, value: "true"}
+            - {name: REQUIRE_SIGNIN_VIEW, value: "true"}
+            - {name: DISABLE_SSH, value: "true"}
+            - {name: GITEA__server__START_SSH_SERVER, value: "false"}
+            - {name: GITEA__server__OFFLINE_MODE, value: "true"}
+            - {name: GITEA__repository__FORCE_PRIVATE, value: "true"}
+            - {name: GITEA__repository__DEFAULT_BRANCH, value: main}
+            - {name: GITEA__actions__ENABLED, value: "false"}
+            - {name: GITEA__packages__ENABLED, value: "false"}
+            - {name: GITEA__service__ENABLE_NOTIFY_MAIL, value: "false"}
+            - {name: GITEA__log__LEVEL, value: Warn}
+          ports:
+            - {name: http, containerPort: 3000}
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: grove-gitea}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: grove-gitea-bootstrap
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      labels: {app: grove-bootstrap}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/hostname: {{ default .Values.node .Values.gitea.node | quote }}}
+      imagePullSecrets: {{ .Values.operator.imagePullSecrets | toJson }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: accounts
+          image: {{ .Values.gitea.image | quote }}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          command: ["/bin/sh","-ec"]
+          args:
+            - |
+              config=/var/lib/gitea/conf/app.ini
+              until test -s "$config" && gitea --config "$config" admin user list > /tmp/users; do sleep 2; done
+              for kind in admin writer{{ if .Values.gitea.reader.enabled }} reader{{ end }}; do
+                name=$(cat "/credentials/$kind/username")
+                password=$(cat "/credentials/$kind/password")
+                test -n "$password"
+                if [ "$kind" = admin ]; then
+                  test "$name" = "$ADMIN_NAME"
+                  set -- --admin
+                else
+                  if [ "$kind" = reader ]; then test "$name" = "$READER_NAME"; else test "$name" = "$WRITER_NAME"; fi
+                  set --
+                fi
+                if ! awk -v n="$name" '$2==n {found=1} END {exit !found}' /tmp/users; then
+                  gitea --config "$config" admin user create "$@" --username "$name" --password "$password" --email "$name@users.example.org" --must-change-password=false
+                fi
+              done
+          env:
+            - {name: ADMIN_NAME, value: {{ .Values.gitea.admin.username | quote }}}
+            - {name: READER_NAME, value: {{ .Values.gitea.reader.username | quote }}}
+            - {name: WRITER_NAME, value: {{ .Values.gitea.writer | quote }}}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: admin, mountPath: /credentials/admin, readOnly: true}
+            - {name: writer, mountPath: /credentials/writer, readOnly: true}
+            {{- if .Values.gitea.reader.enabled }}
+            - {name: reader, mountPath: /credentials/reader, readOnly: true}
+            {{- end }}
+      containers:
+        - name: verify
+          image: {{ .Values.operator.image | quote }}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          args: [verify-accounts]
+          env:
+            - {name: HOST, value: {{ include "grove.gitea" . | quote }}}
+          volumeMounts:
+            - {name: admin, mountPath: /credentials/admin, readOnly: true}
+            - {name: writer, mountPath: /credentials/writer, readOnly: true}
+            {{- if .Values.gitea.reader.enabled }}
+            - {name: reader, mountPath: /credentials/reader, readOnly: true}
+            {{- end }}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: grove-gitea}}
+        - {name: admin, secret: {secretName: {{ .Values.gitea.admin.secret | quote }}, defaultMode: 0440}}
+        {{- if .Values.gitea.reader.enabled }}
+        - {name: reader, secret: {secretName: {{ .Values.gitea.reader.secret | quote }}, defaultMode: 0440}}
+        {{- end }}
+        - {name: writer, secret: {secretName: {{ .Values.gitea.secret | quote }}, defaultMode: 0440}}
+{{- end }}

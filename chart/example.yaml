@@ -1,0 +1,11 @@
+# Use locally published images and a real storage node for installation.
+operator:
+  image: registry.example.org/grove/operator:0.1.0
+tools:
+  image: registry.example.org/grove/tools:0.1.0
+agent:
+  image: registry.example.org/grove/agent:0.1.0
+workspace: grove
+node: worker-1
+gitea:
+  enabled: true

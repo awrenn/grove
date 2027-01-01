@@ -1,0 +1,18 @@
+id: memory-git
+display_name: Private memory mirror
+description: Publish local memory commits to one agent repository
+category: knowledge
+credentials:
+  - name: authorization
+    description: Repository writer HTTP authorization
+    env_vars: [ARCHIVE_AUTH]
+    required: true
+    auth_style: header
+    header_name: authorization
+discovery:
+  credentials: [authorization]
+endpoints:
+  - protocol: rest
+    enforcement: enforce
+binaries:
+  - path: /usr/lib/git-core/git-remote-http

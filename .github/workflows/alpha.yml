@@ -1,0 +1,93 @@
+name: Assemble private alpha artifacts
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Alpha version without the v prefix
+        type: string
+        required: true
+        default: 0.1.0-alpha.1
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          VERSION: ${{ inputs.version }}
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]'
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+  clients:
+    needs: checks
+    uses: ./.github/workflows/grove-cli.yml
+  images:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and archive the four native images
+        env:
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          make images REGISTRY=grove VERSION="$VERSION"
+          docker build -t "grove/codex:$VERSION" -f examples/codex/Containerfile examples/codex
+          mkdir dist
+          images=(grove/{operator,tools,codex-proxy,codex}:"$VERSION")
+          for image in "${images[@]}"; do
+            test "$(docker image inspect "$image" --format '{{.Architecture}}')" = "$ARCH"
+          done
+          docker save "${images[@]}" | gzip -1 > "dist/grove-images-$VERSION-linux-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+  bundle:
+    needs: [clients, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify clients and package the chart and examples
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          (cd dist && test "$(find . -name '*.sha256' | wc -l)" -eq 6 && sha256sum --check --strict *.sha256)
+          helm package chart --version "$VERSION" -d dist
+          sed "s/:0.1.0$/:$VERSION/" chart/example.yaml > dist/site.yaml
+          sed "s/:0.1.0$/:$VERSION/" examples/codex/values.yaml > dist/codex.yaml
+          helm template grove "dist/grove-$VERSION.tgz" -n grove -f dist/site.yaml -f dist/codex.yaml \
+            --set openshell.enabled=true --api-versions agents.x-k8s.io/v1beta1 >/dev/null
+          cp LICENSE dist/
+          printf '%s\n' "$GITHUB_SHA" > dist/REVISION
+          cd dist
+          sha256sum * > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grove-${{ inputs.version }}
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error

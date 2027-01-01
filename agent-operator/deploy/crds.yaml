@@ -1,0 +1,1119 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agents.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: Agent
+    plural: agents
+    shortNames: []
+    singular: agent
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AgentSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              creator:
+                nullable: true
+                type: string
+              definition:
+                properties:
+                  capabilities:
+                    default: []
+                    items:
+                      type: string
+                    type: array
+                  instructions:
+                    type: string
+                  profiles:
+                    default: []
+                    items:
+                      type: string
+                    type: array
+                required:
+                - instructions
+                type: object
+              maxQueueDepth:
+                description: Maximum waiting runs, excluding active work. Zero disables waiting. Omit for unlimited.
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+              owner:
+                nullable: true
+                type: string
+              revoked:
+                default: []
+                items:
+                  type: string
+                type: array
+              runtime:
+                nullable: true
+                properties:
+                  inference:
+                    description: Override the deployment model for this agent.
+                    nullable: true
+                    properties:
+                      model:
+                        maxLength: 256
+                        minLength: 1
+                        pattern: ^[^[:space:][:cntrl:]]+$
+                        type: string
+                    required:
+                    - model
+                    type: object
+                  mode:
+                    default: OnDemand
+                    enum:
+                    - OnDemand
+                    - Persistent
+                    type: string
+                  model:
+                    description: Optional router model name. Omit to follow the router default.
+                    maxLength: 63
+                    minLength: 1
+                    nullable: true
+                    pattern: ^[a-z][a-z0-9-]*$
+                    type: string
+                type: object
+              secure:
+                description: Use the deployment's secure RuntimeClass for the agent and tools sandboxes. Omit to inherit the deployment default.
+                nullable: true
+                type: boolean
+              services:
+                description: Names in the deployment service catalog.
+                items:
+                  type: string
+                type: array
+              suspended:
+                default: false
+                type: boolean
+            required:
+            - definition
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeRevision:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+              activeRun:
+                nullable: true
+                type: string
+              agentUid:
+                nullable: true
+                type: string
+              configurationCurrent:
+                nullable: true
+                type: boolean
+              lastRunAt:
+                format: int64
+                nullable: true
+                type: integer
+              lastTick:
+                format: int64
+                nullable: true
+                type: integer
+              latestRevision:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+              memoryServer:
+                nullable: true
+                type: string
+              phase:
+                type: string
+              readyServices:
+                description: Services explicitly reported ready by the active runtime instance.
+                items:
+                  type: string
+                nullable: true
+                type: array
+              reason:
+                nullable: true
+                type: string
+              residentGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              revisionRef:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+            required:
+            - phase
+            type: object
+        required:
+        - spec
+        title: Agent
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agenttrusts.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: AgentTrust
+    plural: agenttrusts
+    shortNames: []
+    singular: agenttrust
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AgentTrustSpec via `CustomResource`
+        properties:
+          spec:
+            description: Public projection of operator-owned service-token state, named by Agent UID.
+            properties:
+              agentUID:
+                type: string
+              keys:
+                items:
+                  properties:
+                    alg:
+                      type: string
+                    crv:
+                      type: string
+                    expiresAt:
+                      format: int64
+                      nullable: true
+                      type: integer
+                    kid:
+                      type: string
+                    kty:
+                      type: string
+                    use:
+                      type: string
+                    x:
+                      type: string
+                  required:
+                  - alg
+                  - crv
+                  - kid
+                  - kty
+                  - use
+                  - x
+                  type: object
+                minItems: 1
+                type: array
+              revoked:
+                additionalProperties:
+                  format: int64
+                  type: integer
+                description: JWT ID to expiry in Unix seconds.
+                type: object
+            required:
+            - agentUID
+            - keys
+            - revoked
+            type: object
+        required:
+        - spec
+        title: AgentTrust
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentrevisions.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: AgentRevision
+    plural: agentrevisions
+    shortNames: []
+    singular: agentrevision
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AgentRevisionSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              agentGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              agentUid:
+                type: string
+              configuration:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              digest:
+                type: string
+              number:
+                format: int64
+                type: integer
+            required:
+            - agentUid
+            - configuration
+            - digest
+            - number
+            type: object
+            x-kubernetes-validations:
+            - message: AgentRevision is immutable
+              rule: self == oldSelf
+        required:
+        - spec
+        title: AgentRevision
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentruns.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: AgentRun
+    plural: agentruns
+    shortNames: []
+    singular: agentrun
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AgentRunSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              grant:
+                nullable: true
+                type: string
+              hops:
+                format: uint8
+                minimum: 0.0
+                nullable: true
+                type: integer
+              invocation:
+                properties:
+                  agentUid:
+                    nullable: true
+                    type: string
+                  inline:
+                    nullable: true
+                    properties:
+                      capabilities:
+                        default: []
+                        items:
+                          type: string
+                        type: array
+                      instructions:
+                        type: string
+                      profiles:
+                        default: []
+                        items:
+                          type: string
+                        type: array
+                    required:
+                    - instructions
+                    type: object
+                  instructions:
+                    description: Administrator-supplied task instructions for this invocation only.
+                    nullable: true
+                    type: string
+                  requirements:
+                    description: Successful calls and verified diagnostics needed for this task.
+                    nullable: true
+                    properties:
+                      requiredCalls:
+                        items:
+                          type: string
+                        type: array
+                      requiredDiagnostics:
+                        items:
+                          type: string
+                        type: array
+                    required:
+                    - requiredCalls
+                    type: object
+                  task:
+                    type: string
+                  taskName:
+                    description: Select the task guidance and operational history for this invocation.
+                    nullable: true
+                    type: string
+                  tools:
+                    description: Exact MCP server.tool allowlist. Omitted inherits the profile, [] exposes none.
+                    items:
+                      type: string
+                    nullable: true
+                    type: array
+                required:
+                - task
+                type: object
+              parentRun:
+                nullable: true
+                type: string
+              persistent:
+                default: false
+                type: boolean
+              scheduleUid:
+                nullable: true
+                type: string
+              wake:
+                format: int64
+                nullable: true
+                type: integer
+            required:
+            - invocation
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeRevision:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+              activeRun:
+                nullable: true
+                type: string
+              agentUid:
+                nullable: true
+                type: string
+              configurationCurrent:
+                nullable: true
+                type: boolean
+              lastRunAt:
+                format: int64
+                nullable: true
+                type: integer
+              lastTick:
+                format: int64
+                nullable: true
+                type: integer
+              latestRevision:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+              memoryServer:
+                nullable: true
+                type: string
+              phase:
+                type: string
+              readyServices:
+                description: Services explicitly reported ready by the active runtime instance.
+                items:
+                  type: string
+                nullable: true
+                type: array
+              reason:
+                nullable: true
+                type: string
+              residentGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              revisionRef:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+            required:
+            - phase
+            type: object
+        required:
+        - spec
+        title: AgentRun
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: agentschedules.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: AgentSchedule
+    plural: agentschedules
+    shortNames: []
+    singular: agentschedule
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AgentScheduleSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              creator:
+                nullable: true
+                type: string
+              cron:
+                type: string
+              invocation:
+                properties:
+                  agentUid:
+                    nullable: true
+                    type: string
+                  inline:
+                    nullable: true
+                    properties:
+                      capabilities:
+                        default: []
+                        items:
+                          type: string
+                        type: array
+                      instructions:
+                        type: string
+                      profiles:
+                        default: []
+                        items:
+                          type: string
+                        type: array
+                    required:
+                    - instructions
+                    type: object
+                  instructions:
+                    description: Administrator-supplied task instructions for this invocation only.
+                    nullable: true
+                    type: string
+                  requirements:
+                    description: Successful calls and verified diagnostics needed for this task.
+                    nullable: true
+                    properties:
+                      requiredCalls:
+                        items:
+                          type: string
+                        type: array
+                      requiredDiagnostics:
+                        items:
+                          type: string
+                        type: array
+                    required:
+                    - requiredCalls
+                    type: object
+                  task:
+                    type: string
+                  taskName:
+                    description: Select the task guidance and operational history for this invocation.
+                    nullable: true
+                    type: string
+                  tools:
+                    description: Exact MCP server.tool allowlist. Omitted inherits the profile, [] exposes none.
+                    items:
+                      type: string
+                    nullable: true
+                    type: array
+                required:
+                - task
+                type: object
+              owner:
+                nullable: true
+                type: string
+              suspended:
+                default: false
+                type: boolean
+              timezone:
+                type: string
+            required:
+            - cron
+            - invocation
+            - timezone
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeRevision:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+              activeRun:
+                nullable: true
+                type: string
+              agentUid:
+                nullable: true
+                type: string
+              configurationCurrent:
+                nullable: true
+                type: boolean
+              lastRunAt:
+                format: int64
+                nullable: true
+                type: integer
+              lastTick:
+                format: int64
+                nullable: true
+                type: integer
+              latestRevision:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+              memoryServer:
+                nullable: true
+                type: string
+              phase:
+                type: string
+              readyServices:
+                description: Services explicitly reported ready by the active runtime instance.
+                items:
+                  type: string
+                nullable: true
+                type: array
+              reason:
+                nullable: true
+                type: string
+              residentGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              revisionRef:
+                nullable: true
+                properties:
+                  digest:
+                    type: string
+                  name:
+                    type: string
+                  number:
+                    format: int64
+                    type: integer
+                  uid:
+                    type: string
+                required:
+                - digest
+                - name
+                - number
+                - uid
+                type: object
+            required:
+            - phase
+            type: object
+        required:
+        - spec
+        title: AgentSchedule
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: groverolebindings.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: GroveRoleBinding
+    plural: groverolebindings
+    shortNames: []
+    singular: groverolebinding
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for GroveRoleBindingSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              metadata:
+                default: {}
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              role:
+                pattern: ^(admin|operator|user|backup-manager|[a-z0-9.-]+/[a-z][a-z0-9-]*)$
+                type: string
+              selector:
+                description: An explicit empty matchLabels selects the entire namespace.
+                properties:
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    type: object
+                required:
+                - matchLabels
+                type: object
+              subjects:
+                items:
+                  anyOf:
+                  - required:
+                    - user
+                  - required:
+                    - group
+                  properties:
+                    group:
+                      type: string
+                    user:
+                      type: string
+                  type: object
+                minItems: 1
+                type: array
+            required:
+            - role
+            - selector
+            - subjects
+            type: object
+        required:
+        - spec
+        title: GroveRoleBinding
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: grovegroups.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: GroveGroup
+    plural: grovegroups
+    shortNames: []
+    singular: grovegroup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for GroveGroupSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              users:
+                items:
+                  type: string
+                minItems: 1
+                type: array
+            required:
+            - users
+            type: object
+        required:
+        - spec
+        title: GroveGroup
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: wakedemands.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: WakeDemand
+    plural: wakedemands
+    shortNames: []
+    singular: wakedemand
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for WakeDemandSpec via `CustomResource`
+        properties:
+          spec:
+            description: Operator-owned registration. Gateways may update only the status subresource.
+            properties:
+              agentUid:
+                type: string
+            required:
+            - agentUid
+            type: object
+          status:
+            nullable: true
+            properties:
+              holders:
+                additionalProperties:
+                  format: int64
+                  type: integer
+                type: object
+              idle:
+                format: int64
+                type: integer
+            required:
+            - holders
+            - idle
+            type: object
+        required:
+        - spec
+        title: WakeDemand
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: grovebackups.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: GroveBackup
+    plural: grovebackups
+    shortNames: []
+    singular: grovebackup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for GroveBackupSpec via `CustomResource`
+        properties:
+          spec:
+            description: Schedule encrypted operator SQLite snapshots on a deployment-approved claim.
+            properties:
+              destination:
+                properties:
+                  claimName:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - claimName
+                type: object
+              retention:
+                properties:
+                  count:
+                    format: uint32
+                    maximum: 10000.0
+                    minimum: 1.0
+                    type: integer
+                required:
+                - count
+                type: object
+              schedule:
+                maxLength: 128
+                minLength: 1
+                type: string
+              suspended:
+                default: false
+                type: boolean
+              timezone:
+                maxLength: 100
+                minLength: 1
+                type: string
+            required:
+            - destination
+            - retention
+            - schedule
+            - timezone
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeJob:
+                nullable: true
+                type: string
+              cronJob:
+                nullable: true
+                type: string
+              lastAttempt:
+                nullable: true
+                type: string
+              lastSuccessfulBackup:
+                nullable: true
+                type: string
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              phase:
+                type: string
+            required:
+            - phase
+            type: object
+        required:
+        - spec
+        title: GroveBackup
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: groveagentbackups.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: GroveAgentBackup
+    plural: groveagentbackups
+    shortNames: []
+    singular: groveagentbackup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for GroveAgentBackupSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              agentRef:
+                maxLength: 253
+                minLength: 1
+                type: string
+              agentUid:
+                description: Pin a specific Agent before the first reconciliation.
+                nullable: true
+                type: string
+              consistencyPolicy:
+                default: Live
+                enum:
+                - Live
+                - Quiesce
+                - Defer
+                type: string
+              destination:
+                properties:
+                  claimName:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - claimName
+                type: object
+              retention:
+                properties:
+                  count:
+                    format: uint32
+                    maximum: 10000.0
+                    minimum: 1.0
+                    type: integer
+                required:
+                - count
+                type: object
+              schedule:
+                maxLength: 128
+                minLength: 1
+                type: string
+              strategy:
+                default:
+                  milestoneSchedule: 0 0 * * 0
+                  mode: Full
+                properties:
+                  milestoneSchedule:
+                    default: 0 0 * * 0
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  mode:
+                    default: Full
+                    enum:
+                    - Full
+                    - Differential
+                    type: string
+                type: object
+              suspended:
+                default: false
+                type: boolean
+              timezone:
+                maxLength: 100
+                minLength: 1
+                type: string
+            required:
+            - agentRef
+            - destination
+            - retention
+            - schedule
+            - timezone
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeJob:
+                nullable: true
+                type: string
+              agentUid:
+                nullable: true
+                type: string
+              lastAttempt:
+                nullable: true
+                type: string
+              lastSuccessfulBackup:
+                nullable: true
+                type: string
+              lastTick:
+                format: int64
+                nullable: true
+                type: integer
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              pendingTick:
+                format: int64
+                nullable: true
+                type: integer
+              phase:
+                type: string
+            required:
+            - phase
+            type: object
+        required:
+        - spec
+        title: GroveAgentBackup
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

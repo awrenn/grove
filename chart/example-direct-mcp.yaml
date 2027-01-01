@@ -1,0 +1,24 @@
+# Overlay chart/example.yaml for a fresh, dedicated namespace named grove.
+companions:
+  domain: grove.svc.cluster.local
+openshell:
+  enabled: true
+  gatewayConfig:
+    openshell.gateway:
+      enable_gateway_service_routing: false
+    openshell.supervisor.app_listener:
+      enabled: true
+      port: 9443
+      base_url: https://grove.svc.cluster.local
+    openshell.drivers.kubernetes.sandbox_runtime.app_listener:
+      tls_secret_name: grove-application-tls
+    openshell.supervisor.network:
+      additional_ca_bundle: /etc/grove-trust/roots/ca.crt
+  server:
+    extraVolumes:
+      - name: grove-app-ca
+        configMap:
+          name: grove-application-ca
+          items: [{key: ca.crt, path: roots/ca.crt}]
+    extraVolumeMounts:
+      - {name: grove-app-ca, mountPath: /etc/grove-trust, readOnly: true}

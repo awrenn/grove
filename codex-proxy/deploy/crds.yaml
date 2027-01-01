@@ -1,0 +1,29 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: codexaccesses.codex-proxy.grove
+spec:
+  group: codex-proxy.grove
+  scope: Namespaced
+  names:
+    kind: CodexAccess
+    plural: codexaccesses
+    singular: codexaccess
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: "self.metadata.name == self.spec.agent"
+              message: Name the access object with the Agent UID
+          properties:
+            spec:
+              type: object
+              required: [agent, publicKey]
+              properties:
+                agent: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                publicKey: {type: string, pattern: '^[A-Za-z0-9+/]{43}=$'}

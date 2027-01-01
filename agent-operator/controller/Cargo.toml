@@ -1,0 +1,59 @@
+[package]
+build = "src/build.rs"
+license = "MIT"
+name = "agent-controller"
+default-run = "agent-controller"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+openidconnect = {version="=4.0.1",default-features=false,features=["reqwest"]}
+ssh-key = {version="0.6", features=["ed25519","rsa","p256"]}
+prometheus = { version="0.14", default-features=false }
+hyper = {version="1",features=["server","http1"]}
+hyper-util = {version="0.1",features=["tokio","service"]}
+reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls-native-roots"] }
+ring = "0.17"
+tonic = { version = "0.12", default-features = false, features = ["prost","codegen","channel","tls"] }
+prost = "0.13"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+agent-operator = {path=".."}
+anyhow = "1"
+axum = {version="0.8", features=["ws"]}
+tokio-tungstenite = "0.29"
+socket2 = "0.6"
+kube = {version="0.90",features=["derive","runtime"]}
+k8s-openapi = {version="0.21",features=["v1_29"]}
+tokio = {version="1",features=["full"]}
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+serde_yaml = "0.9"
+schemars = "0.8"
+chrono = "0.4"
+chrono-tz = "0.10"
+croner = "5.1.2"
+sha2 = "0.10"
+uuid = {version="1",features=["v4"]}
+base64 = "0.22"
+libc = "0.2"
+rusqlite = {version="0.37",features=["bundled","backup"]}
+git2={version="0.20",default-features=false}
+rcgen = { version = "0.14", features = ["x509-parser"] }
+time = "0.3"
+
+tempfile = "3"
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+prometheus-scraper = { version = "0.2.0", default-features = false }
+axum = { version="0.8", features=["http2"] }
+tower = {version="0.5",features=["util"]}
+
+[dependencies.futures-util]
+version = "0.3"
+features = ["sink"]
+
+[dependencies.tokio-rustls]
+version = "0.26"
+default-features = false
+features = ["ring","tls12"]

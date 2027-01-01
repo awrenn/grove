@@ -1,0 +1,21 @@
+id: agent-operator
+display_name: Agent operator
+description: Per-run identity for the operator API
+category: messaging
+credentials:
+  - name: session
+    description: Operator session
+    env_vars: [AGENT_OPERATOR_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [session]
+endpoints:
+  - host: agent-operator
+    port: 8080
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: {method: POST, path: /v1/call}
+binaries: [{path: /opt/grove/agent}]

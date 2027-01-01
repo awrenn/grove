@@ -1,0 +1,16 @@
+inference:
+  model: example-model
+  baseUrl: http://inference.models.svc.cluster.local:8000/v1
+agent:
+  image: registry.example.org/grove/codex:0.1.0
+  command:
+    - /usr/local/bin/python3.14
+    - -IB
+    - /opt/grove/harness.py
+  binaries: [/usr/local/bin/python3.14, /opt/grove/codex]
+  network:
+    inference:
+      name: inference
+      binaries: [{path: /opt/grove/codex}]
+      endpoints:
+        - {host: inference.models.svc.cluster.local, port: 8000, protocol: rest, path: "/v1/**", access: full}

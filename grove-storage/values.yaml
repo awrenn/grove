@@ -1,0 +1,6 @@
+# Install in the CephCluster namespace. Set this explicitly when the CSI
+# provisioner prefix differs from the namespace.
+provisioner: ""
+storageClass: grove-ceph-rbd
+pool: grove-homes
+replicas: 3

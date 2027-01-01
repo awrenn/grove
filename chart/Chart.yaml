@@ -1,0 +1,10 @@
+apiVersion: v2
+name: grove
+description: Namespaced Grove agent operator, tools routing and archive enrollment
+version: 0.1.0
+type: application
+dependencies:
+  - name: openshell
+    version: 0.1.14
+    repository: oci://quay.io/ai-openshell/charts
+    condition: openshell.enabled

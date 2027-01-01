@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+context=${CONTEXT:-$(kubectl config current-context)}
+ns=${NAMESPACE:-grove}
+agent=${1:?Specify the registered Agent name}
+companion=${2:-multiplayer}
+cluster() { kubectl --context "$context" -n "$ns" "$@"; }
+uid=$(cluster get "agents.agents.grove" "$agent" -o jsonpath='{.metadata.uid}')
+release=$(printf '%s/%s' "$uid" "$companion" | sha256sum | cut -c1-20)
+helm=${HELM:-helm}
+set -- "codex-proxy-$release" deploy --namespace "$ns" --kube-context "$context" --set-string "agentUid=$uid" --set-string "companion=$companion"
+"$helm" template "$@" >/dev/null
+schema=$("$helm" template "$@" --set renderSchema=true --show-only templates/schema.yaml)
+printf '%s\n' "$schema" | cluster apply -f -
+cluster wait --for=condition=Established "crd/codexaccesses.codex-proxy.grove" --timeout=90s
+exec "$helm" upgrade --install "$@" --wait

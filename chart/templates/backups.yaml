@@ -1,0 +1,72 @@
+{{- if .Values.backups.enabled }}
+{{- $backup := .Values.backups }}
+{{- if not $backup.recipients }}
+{{- fail "backups.recipients requires at least one public age X25519 or SSH Ed25519 recipient" }}
+{{- end }}
+{{- if has $backup.claimName (list "agent-operator-state" "memory-archive" "grove-gitea") }}
+{{- fail "backups.claimName must be a dedicated destination" }}
+{{- end }}
+{{- $index := lookup "v1" "Secret" .Release.Namespace "grove-backup-index" }}
+apiVersion: v1
+kind: Secret
+metadata: {name: grove-backup-index, namespace: {{ .Release.Namespace }}}
+type: Opaque
+data:
+  key: {{ if $index }}{{ required "Missing index key" $index.data.key | quote }}{{ else }}{{ randAlphaNum 32 | b64enc | quote }}{{ end }}
+---
+{{- if $backup.createClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $backup.claimName | quote }}
+  namespace: {{ .Release.Namespace }}
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  storageClassName: {{ required "Set backups.storageClassName for the backup destination" $backup.storageClassName | quote }}
+  accessModes: [ReadWriteMany]
+  resources:
+    requests: {storage: {{ $backup.size | quote }}}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: grove-backup, namespace: {{ .Release.Namespace }}}
+spec:
+  podSelector: {matchLabels: {app: grove-backup}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+{{- range $name, $spec := $backup.schedules }}
+---
+apiVersion: agents.grove/v1alpha1
+kind: GroveBackup
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  schedule: {{ $spec.schedule | quote }}
+  timezone: {{ $spec.timezone | quote }}
+  suspended: {{ $spec.suspended | default false }}
+  destination: {claimName: {{ $backup.claimName | quote }}}
+  retention: {count: {{ $spec.retention.count }}}
+{{- end }}
+{{- range $name, $spec := $backup.agentSchedules }}
+---
+apiVersion: agents.grove/v1alpha1
+kind: GroveAgentBackup
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  agentRef: {{ $spec.agentRef | quote }}
+  {{- with $spec.strategy }}
+  strategy: {{ . | toJson }}
+  {{- end }}
+  consistencyPolicy: {{ $spec.consistencyPolicy | default "Live" | quote }}
+  schedule: {{ $spec.schedule | quote }}
+  timezone: {{ $spec.timezone | quote }}
+  suspended: {{ $spec.suspended | default false }}
+  destination: {claimName: {{ $backup.claimName | quote }}}
+  retention: {count: {{ $spec.retention.count }}}
+{{- end }}
+{{- end }}

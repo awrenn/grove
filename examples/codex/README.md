@@ -1,0 +1,27 @@
+# Codex harness
+
+This optional agent image runs one Codex app-server per Grove sandbox. It supports one-shot tasks and persistent inbox deliveries. It uses the [Grove workload protocol](../../docs/contracts.md) and discovers the paired tools through MCP. No multiplayer plugin is required.
+
+## Try it
+
+From the repository root, build for your worker architecture and run the offline adapter tests.
+
+```sh
+docker build -f examples/codex/Containerfile -t registry.example.org/grove/codex:0.1.0 examples/codex
+docker run --rm --network none -v "$PWD/examples/codex:/tests:ro" -w /tests \
+  --entrypoint python registry.example.org/grove/codex:0.1.0 -B -m unittest -v
+```
+
+Replace the registry with yours and publish the image. Copy [values.yaml](values.yaml) to codex.yaml. Set the image, default model and Responses API base URL. Match the host, port and path in the OpenShell network policy to your endpoint. The example uses an internal service without an API key. For a key-backed endpoint, configure an [OpenShell provider](../../docs/contracts.md#inference) and remove the example's unauthenticated network rule. The harness sets Codex's `env_key` to the variable name after checking the placeholder. Set `spec.runtime.inference.model` on an Agent to override the deployment model.
+
+Follow the [installation guide](../../README.md) with your site values and apply the Codex overlay last. To check the combined configuration before installing, run
+
+```sh
+helm template grove ./chart -n grove -f site.yaml -f codex.yaml --api-versions agents.x-k8s.io/v1beta1
+```
+
+Use a dedicated home for each agent. The harness regenerates its Codex config on launch. Codex runs shell commands without interactive approval inside OpenShell. Treat access to the app-server as shell access. Without a service port it listens on a private Unix socket. With `services.app.port` configured and selected, it listens on the assigned loopback port through OpenShell. When the multiplayer companion is present the listener verifies the signed workload identity of that companion.
+
+For persistent agents, use `services.app.readiness: reported` in the [agent service definition](../../docs/wake-gateway.md#agent-hosted-endpoints) to delay connections until the local Codex client completes initialization. The harness only sends the report when the operator requests it. The private companion listener starts before this report.
+
+One-shot tasks report the answer and failure type before exiting. Required calls support server.tool names and alternatives separated by `|`. The example rejects diagnostic and argument-specific requirements before starting a turn. A receipt confirms the harness report. Verify external effects separately.
