@@ -254,6 +254,12 @@ pub struct Status {
     /// Services explicitly reported ready by the active runtime instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_services: Option<Vec<String>>,
+    /// Aggregate activity across all resident threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// Operator receipt time of the most recent runtime snapshot, in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reported_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resident_generation: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

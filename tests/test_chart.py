@@ -687,17 +687,16 @@ class Chart(unittest.TestCase):
         for bad in ("", ",services.app.port=0", ",services.app.port=65536",
                     ",services.app.port=443,services.app.identity=preamble",
                     ",services.app.port=443,services.app.readiness=invalid",
-                    ",services.app.port=443,services.app.readiness=reported,services.app.readyOnEvents=true",
                     ",services.app.port=443,services.app.targetPort=8443"):
             self.assertNotEqual(render(*args, base + bad).returncode, 0)
-        out = render(*args, base + ",services.app.port=4719,services.app.readyOnEvents=true,services.health.target=agent,"
+        out = render(*args, base + ",services.app.port=4719,services.app.readiness=automatic,services.health.target=agent,"
                      "services.health.access=grove/status,services.health.port=8217,services.health.readiness=reported")
         self.assertEqual(out.returncode, 0, out.stderr)
         operator = next(x for x in yaml.safe_load_all(out.stdout) if x and
                         x["kind"] == "Deployment" and x["metadata"]["name"] == "agent-operator")
         env = operator["spec"]["template"]["spec"]["containers"][0]["env"]
         entries = json.loads(next(e["value"] for e in env if e["name"] == "GROVE_SERVICES"))
-        self.assertTrue(entries["app"]["readyOnEvents"])
+        self.assertEqual(entries["app"]["readiness"], "automatic")
         self.assertEqual(entries["health"]["readiness"], "reported")
         self.assertEqual({n: d["port"] for n, d in entries.items()}, {"app": 4719, "health": 8217})
 

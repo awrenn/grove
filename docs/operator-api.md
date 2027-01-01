@@ -15,7 +15,7 @@ This inventory covers the operator's externally dispatched operations and resour
 | Mail | `send_message` including forward, `reply`, `list_unread`, `list_messages`, `search_messages`, `list_threads`, `read_message`, `read_thread` | [Reply permission](../agent-operator/src/mailbox.rs), [SQLite receipts](../agent-operator/src/store.rs) | Generated mailbox traces, wake coalescing, persistent delivery |
 | Directory and memory | `directory_publish`, `directory_remove`, `directory_read`, `directory_list`, `directory_search`, `directory_history`, `read_agent_memory` | [Repository routing](repository-routing.md), revision checks | Concurrent writes, history pages, missing archives |
 | Appearance | `render_avatar`, `update_avatar`, `pin_doodle` | [Styles](../agent-operator/src/looks.rs), [bitmap validation](../agent-operator/src/doodle.rs) | Preview versus write, self scope, bounded drawings |
-| Runtime | `launch`, `ready`, `unready`, `events`, `claim`, `accept`, `result` | [Status observations](../agent-operator/src/status.rs), [delivery transitions](../agent-operator/src/identity.rs) | Startup, readiness, handoff restart and conflicting receipts |
+| Runtime | `launch`, `status`, `events`, `claim`, `accept`, `result` | [Status observations](../agent-operator/src/status.rs), [delivery transitions](../agent-operator/src/identity.rs) | Startup, readiness, handoff restart and conflicting receipts |
 | Both endpoints | `identity`, `exchange` | [Workload federation](federation.md) | Issuance and exchange fixtures in [sts](../agent-operator/controller/src/sts.rs) |
 
 ## Human clients and gateway

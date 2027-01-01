@@ -277,11 +277,16 @@ mod tests {
         }
         neighbor.spec.suspended = true;
         inv.agents(Applied(neighbor));
-        r.spec.persistent = true;
+        r.status = Some(crate::resources::Status {
+            phase: "Running".into(),
+            activity: Some("Busy".into()),
+            ..Default::default()
+        });
         inv.runs(Applied(r));
         let next = sub.next(inv, &access).await.unwrap();
         assert_eq!(next.updated.len(), 1);
         assert_eq!(next.updated[0].uid(), "r1");
+        assert_eq!(json!(next.updated[0])["activity"], "Busy");
         a.labels_mut().clear();
         inv.agents(Applied(a.clone()));
         let gone = sub.next(inv, &access).await.unwrap();

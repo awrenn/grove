@@ -145,6 +145,7 @@ default_tools_approval_mode = "approve"
             self.addCleanup(ws.close)
             return harness.Session(ws, launch)
 
+        reports = self.enterContext(patch.object(harness, "runtime"))
         chat, worker = connect(), connect()
         chat.submit({"source": "human"}, "CHAT")
         original, = chat.active
@@ -162,8 +163,13 @@ default_tools_approval_mode = "approve"
                 self.assertNotIn(thread, threads)
                 threads.add(thread)
                 drain(worker)
-                report.assert_called_once_with("result", launch, id=uid, success=True,
-                                               failure=None, answer="answer " + label)
+                self.assertIn(original, worker.busy_threads)
+                self.assertNotIn("Idle", [c.kwargs["activity"] for c in report.call_args_list
+                                           if c.args[0] == "status"])
+                results = [c for c in report.call_args_list if c.args[0] == "result"]
+                self.assertEqual(len(results), 1)
+                self.assertEqual(results[0].kwargs, dict(id=uid, success=True, failure=None,
+                                                         answer="answer " + label))
                 report.reset_mock()
                 self.assertEqual(server.catalogs[label], [name])
                 expected_calls.append((uid, label.lower(), [name], name))
@@ -172,6 +178,10 @@ default_tools_approval_mode = "approve"
         server.release.set()
         drain(chat)
         self.assertEqual(chat.answer, "answer CHAT")
+        reports.reset_mock()
+        while worker.busy_threads:
+            worker.handle(worker.events.popleft() if worker.events else worker.receive(), [])
+        reports.assert_called_with("status", launch, readyServices=[], activity="Idle")
         chat.submit({"thread": original}, "AGAIN")
         drain(chat)
         self.assertEqual(chat.answer, "answer AGAIN")

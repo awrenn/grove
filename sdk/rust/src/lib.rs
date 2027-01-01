@@ -4,6 +4,16 @@ use reqwest::{header::HeaderValue, Client, StatusCode, Url};
 use serde_json::{json, Value};
 use std::{env, time::Duration};
 
+/// Refresh a resident snapshot at this interval even when nothing changes.
+pub const HEARTBEAT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Busy,
+    Idle,
+    Unknown,
+}
+
 pub struct GroveRuntime {
     client: Client,
     endpoint: Url,
@@ -127,19 +137,28 @@ impl Session {
         Ok(())
     }
 
-    async fn report(&mut self, op: &str, service: &str) -> Result<()> {
+    /// Replace the resident snapshot. Send on startup, transitions and each HEARTBEAT.
+    pub async fn status(&mut self, ready_services: &[&str], activity: Activity) -> Result<()> {
         ensure!(
-            self.requires_report(service),
-            "service does not accept readiness reports"
+            self.launch["persistent"] == true,
+            "status requires a resident"
         );
-        self.send(op, json!({"service":service})).await
-    }
-
-    pub async fn ready(&mut self, service: &str) -> Result<()> {
-        self.report("ready", service).await
-    }
-    pub async fn unready(&mut self, service: &str) -> Result<()> {
-        self.report("unready", service).await
+        for (i, service) in ready_services.iter().enumerate() {
+            ensure!(
+                self.requires_report(service) && !ready_services[..i].contains(service),
+                "invalid reported service"
+            );
+        }
+        let state = match activity {
+            Activity::Busy => "Busy",
+            Activity::Idle => "Idle",
+            Activity::Unknown => "Unknown",
+        };
+        self.send(
+            "status",
+            json!({"readyServices":ready_services,"activity":state}),
+        )
+        .await
     }
 
     /// Finish a one-shot task. Receipt fields cannot override the launch identity.
@@ -199,18 +218,21 @@ mod tests {
         ])
         .await;
         let mut session = client.launch().await?;
-        assert!(session.ready("unassigned").await.is_err());
-        session.ready("app").await?;
-        session.unready("app").await?;
+        assert!(session
+            .status(&["unassigned"], Activity::Idle)
+            .await
+            .is_err());
+        session.status(&["app"], Activity::Busy).await?;
+        session.status(&[], Activity::Unknown).await?;
         let log = seen.lock().unwrap();
         assert_eq!(log.len(), 5);
         assert_eq!(log[0], json!({"op":"launch","run":"r"}));
         assert_eq!(log[0], log[1]);
         assert_eq!(log[2], log[3]);
-        for (i, op) in [(3, "ready"), (4, "unready")] {
+        for (i, ready, activity) in [(3, vec!["app"], "Busy"), (4, vec![], "Unknown")] {
             assert_eq!(
                 log[i],
-                json!({"op":op,"service":"app","run":"r","sandbox":"s","process":"p","agent":"a"})
+                json!({"op":"status","readyServices":ready,"activity":activity,"run":"r","sandbox":"s","process":"p","agent":"a"})
             );
         }
         Ok(())
@@ -235,9 +257,9 @@ mod tests {
         ])
         .await;
         let mut session = client.launch().await?;
-        assert!(session.ready("app").await.is_err());
+        assert!(session.status(&["app"], Activity::Busy).await.is_err());
         session
-            .complete(json!({"op":"ready","run":"other","answer":"done"}))
+            .complete(json!({"op":"status","run":"other","answer":"done"}))
             .await?;
         assert_eq!(
             seen.lock().unwrap()[1],

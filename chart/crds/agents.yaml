@@ -138,12 +138,20 @@ spec:
               activeRun:
                 nullable: true
                 type: string
+              activity:
+                description: Aggregate activity across all resident threads.
+                nullable: true
+                type: string
               agentUid:
                 nullable: true
                 type: string
               configurationCurrent:
                 nullable: true
                 type: boolean
+              lastReportedAt:
+                description: Operator receipt time of the most recent runtime snapshot, in UTC.
+                nullable: true
+                type: string
               lastRunAt:
                 format: int64
                 nullable: true
@@ -471,12 +479,20 @@ spec:
               activeRun:
                 nullable: true
                 type: string
+              activity:
+                description: Aggregate activity across all resident threads.
+                nullable: true
+                type: string
               agentUid:
                 nullable: true
                 type: string
               configurationCurrent:
                 nullable: true
                 type: boolean
+              lastReportedAt:
+                description: Operator receipt time of the most recent runtime snapshot, in UTC.
+                nullable: true
+                type: string
               lastRunAt:
                 format: int64
                 nullable: true
@@ -672,12 +688,20 @@ spec:
               activeRun:
                 nullable: true
                 type: string
+              activity:
+                description: Aggregate activity across all resident threads.
+                nullable: true
+                type: string
               agentUid:
                 nullable: true
                 type: string
               configurationCurrent:
                 nullable: true
                 type: boolean
+              lastReportedAt:
+                description: Operator receipt time of the most recent runtime snapshot, in UTC.
+                nullable: true
+                type: string
               lastRunAt:
                 format: int64
                 nullable: true

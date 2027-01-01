@@ -235,6 +235,7 @@ impl Live {
                 name,
                 agent,
                 phase,
+                activity: _,
                 started,
             } => {
                 self.remove_run(f, &uid, now);
@@ -270,6 +271,7 @@ mod tests {
             uid: uid.into(),
             name: "job".into(),
             phase: "Running".into(),
+            activity: None,
             started: "2026-01-01".into(),
             agent: "a".into(),
         }

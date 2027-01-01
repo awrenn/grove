@@ -8,8 +8,6 @@ use std::{collections::BTreeMap, sync::OnceLock};
 #[serde(rename_all = "camelCase")]
 pub struct ServiceSpec {
     pub access: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ready_on_events: bool,
     #[serde(default, skip_serializing_if = "Readiness::automatic")]
     pub readiness: Readiness,
     #[serde(default)]
@@ -77,13 +75,8 @@ fn parse(raw: &str) -> Result<Catalog> {
         );
         ensure!(spec.access.contains('/'), "expected namespaced access role");
         ensure!(
-            !spec.ready_on_events || matches!(spec.target, Target::Agent { .. }),
-            "readyOnEvents requires an agent service"
-        );
-        ensure!(
-            spec.readiness == Readiness::Automatic
-                || (!spec.ready_on_events && matches!(spec.target, Target::Agent { .. })),
-            "reported readiness requires an agent service without readyOnEvents"
+            spec.readiness == Readiness::Automatic || matches!(spec.target, Target::Agent { .. }),
+            "reported readiness requires an agent service"
         );
         if let Target::Agent { port } = spec.target {
             ensure!(
@@ -298,11 +291,11 @@ mod tests {
     #[test]
     fn readiness_is_pinned_only_when_selected() -> Result<()> {
         let entries = parse(
-            r#"{"app":{"target":"agent","port":4500,"access":"grove/direct","readyOnEvents":true},"other":{"target":"agent","port":4501,"access":"grove/other"}}"#,
+            r#"{"app":{"target":"agent","port":4500,"access":"grove/direct","readiness":"reported"},"other":{"target":"agent","port":4501,"access":"grove/other"}}"#,
         )?;
         let stored = serde_json::to_value(&entries)?;
-        assert_eq!(stored["app"]["readyOnEvents"], true);
-        assert!(stored["other"].get("readyOnEvents").is_none());
+        assert_eq!(stored["app"]["readiness"], "reported");
+        assert!(stored["other"].get("readiness").is_none());
         assert_eq!(serde_json::from_value::<Catalog>(stored)?, entries);
         Ok(())
     }

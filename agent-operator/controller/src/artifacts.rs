@@ -312,55 +312,16 @@ pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
     } else {
         b.to_string()
     };
-    // A persistent runtime can subscribe only after proving the exact live
-    // sandbox and process. Opted-in services use the first subscription as
-    // their readiness barrier, including across an operator restart.
-    let mut readiness_changed = op == "events"
-        && persistent
-        && tx.execute(
-            "INSERT OR IGNORE INTO runtime_ready(run,sandbox,process) VALUES(?,?,?)",
-            params![run, sandbox, process],
-        )? == 1;
+    let mut changed = false;
     let out = match op {
-        "activity" if persistent && launch["sleepPolicy"] == "Inactive" => {
-            let busy = b["busy"].as_bool().context("missing activity")?;
-            let seconds = launch["idleSeconds"]
-                .as_i64()
-                .context("missing idle interval")?;
-            let deadline = (!busy).then(|| now() + seconds);
-            // Duplicate reports (including retries after a lost reply) never extend the timer.
-            readiness_changed = tx.execute(
-                "INSERT INTO runtime_activity(run,agent,idle_until) VALUES(?,?,?)
-                 ON CONFLICT(run) DO UPDATE SET idle_until=excluded.idle_until
-                 WHERE (runtime_activity.idle_until IS NULL) <> (excluded.idle_until IS NULL)",
-                params![run, agent, deadline],
-            )? == 1;
-            json!({})
-        }
-        "ready" | "unready" if persistent => {
-            let service = b["service"].as_str().context("missing service")?;
-            ensure!(
-                launch["reportedServices"]
-                    .as_array()
-                    .is_some_and(|names| names.iter().any(|name| name == service)),
-                "unassigned service"
-            );
-            readiness_changed = if op == "ready" {
-                tx.execute(
-                    "INSERT INTO service_readiness(run,service,sandbox,process)
-                    VALUES(?1,?2,?3,?4) ON CONFLICT(run,service) DO UPDATE SET
-                    sandbox=?3,process=?4 WHERE sandbox<>?3 OR process<>?4",
-                    params![run, service, sandbox, process],
-                )? == 1
-            } else {
-                tx.execute("DELETE FROM service_readiness WHERE run=? AND service=? AND sandbox=? AND process=?",
-                    params![run, service, sandbox, process])? == 1
-            };
+        "status" if persistent => {
+            crate::snapshot::record(&tx, &launch, b, now())?;
+            changed = true;
             json!({})
         }
         "events" if persistent => {
             if b["schedules"] == true {
-                readiness_changed |=
+                changed |=
                     tx.execute("INSERT OR IGNORE INTO resident_schedules VALUES(?)", [run])? == 1;
             }
             let next=tx.query_row("SELECT d.id FROM deliveries d LEFT JOIN handoffs h ON h.id=d.id WHERE d.run=? AND sandbox=? AND process=? AND phase='running' AND h.id IS NULL ORDER BY started LIMIT 1",params![run,sandbox,process],|r|r.get::<_,String>(0)).optional()?;
@@ -465,7 +426,7 @@ pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
     };
     tx.commit()?;
     db.record(Activity::Unread(-(receipts as i64)));
-    if readiness_changed || matches!(op, "accept" | "result") {
+    if changed || matches!(op, "accept" | "result") {
         let _ = crate::watch::AGENT_CHANGES.send(agent);
     }
     Ok(out)

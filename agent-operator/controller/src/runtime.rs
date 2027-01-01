@@ -1102,7 +1102,11 @@ pub enum Retirement {
 pub(crate) fn inactive(db: &Store, run: &str, at: i64) -> Result<bool> {
     Ok(db
         .connection()
-        .prepare("SELECT 1 FROM runtime_activity WHERE run=?1 AND idle_until<=?2")?
+        .prepare(
+            "SELECT 1 FROM runtime_status s JOIN workloads w USING(run)
+        WHERE s.run=?1 AND s.idle_until<=?2 AND s.expires>?2 AND w.lost=0
+        AND s.sandbox=w.sandbox AND s.process=w.process",
+        )?
         .exists(rusqlite::params![run, at])?)
 }
 

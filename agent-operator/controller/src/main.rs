@@ -24,6 +24,7 @@ mod resources;
 mod revision;
 mod runtime;
 mod services;
+mod snapshot;
 mod sts;
 mod telemetry;
 #[path = "../../src/transport.rs"]

@@ -103,10 +103,9 @@
         "if": {"properties": {"target": {"const": "agent"}}},
         "then": {
           "additionalProperties": false,
-          "properties": {"target": {}, "port": {}, "access": {}, "identity": {"const": "none"}, "readyOnEvents": {"type": "boolean"}, "readiness": {"enum": ["automatic", "reported"]}},
-          "not": {"required": ["readiness", "readyOnEvents"], "properties": {"readiness": {"const": "reported"}, "readyOnEvents": {"const": true}}}
+          "properties": {"target": {}, "port": {}, "access": {}, "identity": {"const": "none"}, "readiness": {"enum": ["automatic", "reported"]}}
         },
-        "else": {"not": {"anyOf": [{"required": ["readyOnEvents"]}, {"required": ["readiness"]}]}}
+        "else": {"not": {"required": ["readiness"]}}
       }
     },
     "inference": {

@@ -72,6 +72,8 @@ where
     // Merge patches need explicit nulls to remove stale optional fields.
     for key in [
         "readyServices",
+        "activity",
+        "lastReportedAt",
         "activeRevision",
         "activeRun",
         "configurationCurrent",
@@ -1129,18 +1131,8 @@ impl App {
             Phase::Done(Outcome::Succeeded) => "Succeeded",
         };
         let mut st = status(name, Some(id), None);
-        if name == "Running"
-            && r.spec.persistent
-            && a.is_some_and(|agent| {
-                agent
-                    .reported_services()
-                    .is_ok_and(|names| !names.is_empty())
-            })
-        {
-            st.ready_services = Some(crate::companions::reported_ready(
-                self.db.lock().await.connection(),
-                &uid,
-            )?);
+        if name == "Running" && r.spec.persistent {
+            crate::snapshot::project(self.db.lock().await.connection(), &uid, now(), &mut st)?;
         }
         st.revision_ref = revision_ref;
         if r.status.as_ref() != Some(&st) {

@@ -22,6 +22,8 @@ pub enum Item {
         name: String,
         agent: String,
         phase: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
         started: String,
     },
     Schedule {

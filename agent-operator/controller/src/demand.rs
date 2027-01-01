@@ -535,14 +535,18 @@ mod enrollment {
                 [],
             )?;
             db.connection().execute(
-                "INSERT INTO runtime_activity(run,agent,idle_until) VALUES('resident',?,NULL)",
+                "INSERT INTO workloads(run,sandbox,process) VALUES('resident','s','p')",
+                [],
+            )?;
+            db.connection().execute(
+                "INSERT INTO runtime_status(run,agent,sandbox,process,services,activity,reported,expires) VALUES('resident',?,'s','p','[]','Idle',unixepoch(),unixepoch()+180)",
                 [&uid],
             )?;
         }
         retire_inactive(&app, &uid, "resident").await?;
         holder.write(Change::Renew).await?;
         app.db.lock().await.connection().execute(
-            "UPDATE runtime_activity SET idle_until=0 WHERE run='resident'",
+            "UPDATE runtime_status SET idle_until=0 WHERE run='resident'",
             [],
         )?;
         retire_inactive(&app, &uid, "resident").await?;

@@ -477,20 +477,10 @@ fn listener(pod: &Pod, physical: &str) -> Result<(String, u16)> {
     Ok((ip.to_string(), port.try_into()?))
 }
 
-pub(crate) fn runtime_ready(db: &rusqlite::Connection, run: &str) -> Result<bool> {
-    Ok(db
-        .prepare(
-            "SELECT 1 FROM runtime_ready r JOIN workloads w USING(run)
-        WHERE r.run=? AND w.lost=0 AND w.sandbox=r.sandbox AND w.process=r.process",
-        )?
-        .exists([run])?)
-}
-
 pub(crate) fn reported_ready(db: &rusqlite::Connection, run: &str) -> Result<Vec<String>> {
-    let mut stmt = db.prepare("SELECT s.service FROM service_readiness s JOIN workloads w USING(run)
-        WHERE s.run=? AND w.lost=0 AND w.sandbox=s.sandbox AND w.process=s.process ORDER BY s.service")?;
-    let rows = stmt.query_map([run], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut status = crate::resources::Status::default();
+    crate::snapshot::project(db, run, crate::reconcile::now(), &mut status)?;
+    Ok(status.ready_services.unwrap_or_default())
 }
 
 // A companion needs the private app even when app isn't granted directly.
@@ -571,13 +561,6 @@ pub async fn sync(app: &App, agent: &Agent, run: &AgentRun, row: &Value) -> Resu
         };
         let mut plan = desired(agent, run, row, specs, &route)?;
         for (name, host) in &hosts {
-            if selected
-                .get(name.as_str())
-                .is_some_and(|s| s.ready_on_events)
-                && !runtime_ready(app.db.lock().await.connection(), &uid)?
-            {
-                continue;
-            }
             let mut clients = Vec::new();
             if name == "app" {
                 clients.extend_from_slice(shared_clients);

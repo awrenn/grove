@@ -6,32 +6,21 @@ The chart sets agent.image, agent.command, agent.binaries and agent.network. Run
 
 POST JSON to GROVE_RUNTIME_URL with Bearer authentication. Start with `{"op":"launch","run":"<RUN_ID>"}`. Retry on an explicit `{"starting":true}` response while Grove verifies Pod startup and the OpenShell main process. A successful launch claim consumes the instructions once and marks the run `Running`. If the response is lost, treat the outcome as unknown and exit without replaying the task. Store the returned agent, run, process and sandbox identifiers and send all four on subsequent operations. Use instructions, task, model, requirements, wake and persistent from the launch response.
 
-### Service readiness
+### Runtime status
 
-A persistent launch can include `reportedServices`, a list of service names from the pinned revision. Treat an absent list as empty. After the application accepts connections, send the following JSON to the runtime endpoint with the same authorization as launch.
+After initializing a resident, POST a complete snapshot to the authenticated runtime endpoint. Send another on each change and refresh every 60 seconds. Serialize requests and wait for each acknowledgment. A persistent launch can include `reportedServices`, the names eligible for reporting. Omission means an empty list.
 
 ```json
-{"op":"ready","service":"app","agent":"<agent>","run":"<run>","sandbox":"<sandbox>","process":"<process>"}
+{"op":"status","agent":"<agent>","run":"<run>","sandbox":"<sandbox>","process":"<process>","readyServices":["app"],"activity":"Idle"}
 ```
 
-Use `"op":"unready"` to withdraw the service. Both operations are idempotent. Send updates in sequence and wait for the response before sending the next change. A 200 response confirms that Grove recorded the change. The operator projects readiness into `AgentRun.status.readyServices` asynchronously. A gateway-only Service can exist before the harness is ready. A rejected identity or unassigned service returns 403. A lost or replaced runtime cannot publish its previous readiness. Readiness does not grant access.
+Include only assigned services currently accepting connections. Remove a name from the next snapshot to withdraw it. Send an empty array when none are ready. A rejected identity, duplicate or unassigned service, or invalid activity rejects the entire update. One-shot runs do not report status.
+
+Report `Busy` while any turn is active across all clients and threads, `Idle` when none are active and `Unknown` when activity cannot be determined. Readiness and activity are independent. The operator projects both fields and its UTC receipt time (`lastReportedAt`) into `AgentRun.status` asynchronously.
+
+A snapshot expires 180 seconds after receipt. Expiry clears reported readiness, preserves the timestamp and sets activity to `Unknown`. A new complete snapshot restores the current state. For `Inactive`, the operator starts the idle timer on entry to `Idle`. Repeated idle snapshots preserve the deadline. A busy, unknown or expired state cancels the interval. Other sleep policies still report activity.
 
 See the [Rust SDK](../sdk/rust/README.md) and [gateway configuration](wake-gateway.md#agent-hosted-endpoints).
-
-### Activity
-
-A resident launch with `sleepPolicy: Inactive` includes the resolved
-`idleSeconds`. Report the initial state and each change between busy and idle
-over the same authenticated runtime endpoint used for readiness.
-
-```json
-{"op":"activity","run":"…","agent":"…","sandbox":"…","process":"…","busy":true}
-```
-
-Send `busy: true` while **any** turn is active across all clients and threads.
-Send `false` when the last turn finishes. Deliver changes in order. Repeating
-the same state does not reset the timer. The operator owns the clock and
-rejects reports from another process or a launch without this policy.
 
 ### Deliveries
 

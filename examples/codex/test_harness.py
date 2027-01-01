@@ -18,6 +18,7 @@ class HarnessTest(unittest.TestCase):
         ) as request, patch.object(harness.Session, "send"), patch.object(harness, "runtime") as report:
             Path(home, "config.toml").write_text("[mcp_servers.memory]\n[mcp_servers.other]\n")
             session = harness.Session(None, dict(persistent=True, instructions="chat"))
+            report.reset_mock()
             session.active["chat"] = ("live", [])
             calls = []
             tool = dict(type="mcpToolCall", server="memory", tool="memory_read", status="completed")
@@ -53,7 +54,7 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(len(calls), 2)
 
     def test_sleep_tracks_concurrent_external_threads(self):
-        launch = dict(persistent=True, sleepPolicy="Inactive")
+        launch = dict(persistent=True)
         with patch.object(harness.Session, "request"), patch.object(
             harness.Session, "send"
         ), patch.object(harness, "runtime") as report:
@@ -63,9 +64,28 @@ class HarnessTest(unittest.TestCase):
                 session.handle(dict(method="thread/status/changed",
                                     params=dict(threadId=thread, status=dict(type=state))), [])
             session.handle(dict(method="thread/closed", params=dict(threadId="c")), [])
-            self.assertEqual([c.kwargs["busy"] for c in report.call_args_list],
-                             [False, True, False, True, False])
-            self.assertTrue(all(c.args == ("activity", launch) for c in report.call_args_list))
+            self.assertEqual([c.kwargs["activity"] for c in report.call_args_list],
+                             ["Idle", "Busy", "Idle", "Busy", "Idle"])
+            self.assertTrue(all(c.args == ("status", launch) for c in report.call_args_list))
+
+    def test_heartbeat_refreshes_the_whole_snapshot(self):
+        launch = dict(persistent=True, reportedServices=["app"])
+        with patch.dict(os.environ, GROVE_SERVICE_PORT="4500"), patch.object(
+            harness.Session, "request"
+        ), patch.object(harness.Session, "send"), patch.object(
+            harness, "runtime"
+        ) as report, patch.object(harness.time, "monotonic", return_value=0) as clock:
+            session = harness.Session(None, launch)
+            clock.return_value = 10
+            session.handle(dict(method="thread/status/changed",
+                                params=dict(threadId="a", status=dict(type="active"))), [])
+            clock.return_value = 69
+            self.assertEqual(session.heartbeat_timeout(), 1)
+            self.assertEqual(report.call_count, 2)
+            clock.return_value = 70
+            self.assertEqual(session.heartbeat_timeout(), 60)
+            self.assertEqual(report.call_count, 3)
+            report.assert_called_with("status", launch, readyServices=["app"], activity="Busy")
 
     def test_readiness_follows_successful_app_initialization(self):
         import json
@@ -82,13 +102,15 @@ class HarnessTest(unittest.TestCase):
 
         launch = dict(persistent=True, reportedServices=["app"])
         with patch.dict(os.environ, GROVE_SERVICE_PORT="4500"), patch.object(
-            harness, "runtime", side_effect=lambda op, *a, **kw: order.append((op, kw["service"]))
+            harness, "runtime", side_effect=lambda op, *a, **kw: order.append((op, kw["readyServices"]))
         ) as report:
             harness.Session(Peer(), launch)
-            self.assertEqual(order, ["initialize", "initialized", ("ready", "app")])
-            report.assert_called_once_with("ready", launch, service="app")
+            self.assertEqual(order, ["initialize", "initialized", ("status", ["app"])])
+            report.assert_called_once_with("status", launch, readyServices=["app"], activity="Idle")
             report.reset_mock()
             harness.Session(Peer(), dict(persistent=True))
+            report.assert_called_once_with("status", dict(persistent=True), readyServices=[], activity="Idle")
+            report.reset_mock()
             harness.Session(Peer(), dict(launch, persistent=False))
             with patch.object(Peer, "recv", side_effect=ConnectionError):
                 with self.assertRaises(ConnectionError):
@@ -316,8 +338,9 @@ class HarnessTest(unittest.TestCase):
                     )
                 )
 
-        session = harness.Session(Peer(), self.launch)
         with patch.object(harness, "runtime") as request:
+            session = harness.Session(Peer(), self.launch)
+            request.reset_mock()
             session.submit(dict(id="delivery", message=42, source="user"), "hello")
             session.handle(
                 dict(

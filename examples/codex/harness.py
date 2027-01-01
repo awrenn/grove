@@ -146,14 +146,23 @@ class Session:
             clientInfo=dict(name="agent_run", title="Agent run", version="1"),
         )
         self.send(dict(method="initialized", params={}))
-        if launch.get("persistent") and "app" in launch.get("reportedServices", []):
-            if not os.environ.get("GROVE_SERVICE_PORT"):
-                raise ValueError("Cannot report readiness without an app listener")
-            runtime("ready", launch, service="app")
-        self.track_activity = launch.get("persistent") and launch.get("sleepPolicy") == "Inactive"
-        if self.track_activity:
-            # This session initializes before the fresh server accepts chat traffic.
-            runtime("activity", launch, busy=False)
+        self.ready_services = []
+        if launch.get("persistent"):
+            if "app" in launch.get("reportedServices", []):
+                if not os.environ.get("GROVE_SERVICE_PORT"):
+                    raise ValueError("Cannot report readiness without an app listener")
+                self.ready_services.append("app")
+            self.report_status()
+
+    def report_status(self):
+        runtime("status", self.launch, readyServices=self.ready_services,
+                activity="Busy" if self.busy_threads else "Idle")
+        self.next_report = time.monotonic() + 60
+
+    def heartbeat_timeout(self):
+        if time.monotonic() >= self.next_report:
+            self.report_status()
+        return max(0, self.next_report - time.monotonic())
 
     def send(self, payload):
         self.ws.send(json.dumps(payload))
@@ -276,7 +285,7 @@ class Session:
         thread = params.get("threadId")
         # App-server broadcasts thread status for all clients. self.active only
         # contains the turns submitted by this inbox session.
-        if self.track_activity and thread and event.get("method") in (
+        if self.launch.get("persistent") and thread and event.get("method") in (
             "thread/status/changed", "thread/closed"
         ):
             was_busy = bool(self.busy_threads)
@@ -287,7 +296,7 @@ class Session:
             else:
                 self.busy_threads.add(thread)
             if was_busy != bool(self.busy_threads):
-                runtime("activity", self.launch, busy=bool(self.busy_threads))
+                self.report_status()
         if thread not in self.active:
             return
         tid, items = self.active[thread]
@@ -343,7 +352,9 @@ class Session:
                 self.handle(self.events.popleft(), calls)
             if persistent:
                 calls.clear()
-                ready, _, _ = select.select([self.ws.sock, wake], [], [])
+                ready, _, _ = select.select([self.ws.sock, wake], [], [], self.heartbeat_timeout())
+                if not ready:
+                    continue
                 if wake in ready:
                     wake.recv(1)
                     item = pending.get()

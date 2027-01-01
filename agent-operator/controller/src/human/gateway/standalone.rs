@@ -26,11 +26,12 @@ fn require_report(
     run: &str,
     version: Option<&str>,
 ) -> Result<()> {
-    if !status
-        .ready_services
-        .iter()
-        .flatten()
-        .any(|name| name == service)
+    if !crate::snapshot::fresh(status.last_reported_at.as_deref(), crate::reconcile::now())
+        || !status
+            .ready_services
+            .iter()
+            .flatten()
+            .any(|name| name == service)
     {
         return Err(anyhow::Error::msg(PendingService {
             run: run.to_owned(),
@@ -517,7 +518,10 @@ mod tests {
 
     #[test]
     fn admission_requires_the_requested_service_on_each_check() -> Result<()> {
-        let mut status = crate::resources::Status::default();
+        let mut status = crate::resources::Status {
+            last_reported_at: Some(chrono::Utc::now().to_rfc3339()),
+            ..Default::default()
+        };
         for ready in [
             None,
             Some(vec!["viewer".into()]),
@@ -533,6 +537,16 @@ mod tests {
                 assert_eq!(pending.run, "owner");
                 assert_eq!(pending.version, "35");
             }
+        }
+        // A lagging Kubernetes watch can retain a ready list past lease expiry.
+        status.ready_services = Some(vec!["app".into()]);
+        for stale in [
+            None,
+            Some("1970-01-01T00:00:00Z".into()),
+            Some("invalid".into()),
+        ] {
+            status.last_reported_at = stale;
+            assert!(require_report("app", &status, "owner", Some("36")).is_err());
         }
         Ok(())
     }

@@ -1980,49 +1980,54 @@ async fn runtime_stream_scopes_claims_and_rejects_conflicting_results() -> Resul
     let mut wrong = b.clone();
     wrong["process"] = json!("wrong-process");
     assert_eq!(call(&rt, &wrong).await?.status(), 403);
-    assert!(!crate::companions::runtime_ready(
-        app.db.lock().await.connection(),
-        run
-    )?);
-    let mut activity = b.clone();
-    activity["op"] = json!("activity");
-    activity["busy"] = json!(false);
-    assert_eq!(call(&tools, &activity).await?.status(), 403);
-    let mut foreign = activity.clone();
-    foreign["process"] = json!("foreign");
-    assert_eq!(call(&rt, &foreign).await?.status(), 403);
-    assert!(!runtime::inactive(&*app.db.lock().await, run, i64::MAX)?);
-    for busy in [false, true, false] {
-        activity["busy"] = json!(busy);
-        assert_eq!(call(&rt, &activity).await?.status(), 200);
-        let db = app.db.lock().await;
-        assert!(!runtime::inactive(&db, run, reconcile::now())?);
-        assert_eq!(runtime::inactive(&db, run, reconcile::now() + 31)?, !busy);
-        assert!(!runtime::inactive(&db, "neighbor", i64::MAX)?);
-    }
     let mut report = b.clone();
-    report["service"] = json!("app");
-    report["op"] = json!("ready");
+    report["op"] = json!("status");
+    report["activity"] = json!("Idle");
+    report["readyServices"] = json!(["app"]);
     assert_eq!(call(&tools, &report).await?.status(), 403);
-    for key in ["run", "agent", "sandbox", "process", "service"] {
+    for key in [
+        "run",
+        "agent",
+        "sandbox",
+        "process",
+        "activity",
+        "readyServices",
+    ] {
         let mut foreign = report.clone();
         foreign[key] = json!("foreign");
         assert_eq!(call(&rt, &foreign).await?.status(), 403);
     }
-    for (op, service, want) in [
-        ("ready", "app", vec!["app"]),
-        ("ready", "viewer", vec!["app", "viewer"]),
-        ("unready", "app", vec!["viewer"]),
+    for (activity, services) in [
+        ("Idle", vec!["app"]),
+        ("Busy", vec!["app", "viewer"]),
+        ("Unknown", vec![]),
+        ("Idle", vec!["viewer"]),
     ] {
-        report["op"] = json!(op);
-        report["service"] = json!(service);
-        for _ in 0..2 {
-            assert_eq!(call(&rt, &report).await?.status(), 200);
-            assert_eq!(
-                crate::companions::reported_ready(app.db.lock().await.connection(), run)?,
-                want
-            );
-        }
+        report["activity"] = json!(activity);
+        report["readyServices"] = json!(services);
+        assert_eq!(call(&rt, &report).await?.status(), 200);
+        let db = app.db.lock().await;
+        let mut st = Status::default();
+        snapshot::project(db.connection(), run, reconcile::now(), &mut st)?;
+        assert_eq!(
+            st.ready_services,
+            Some(services.into_iter().map(String::from).collect())
+        );
+        assert_eq!(st.activity.as_deref(), Some(activity));
+        assert!(st.last_reported_at.is_some());
+        assert_eq!(
+            runtime::inactive(&db, run, reconcile::now() + 31)?,
+            activity == "Idle"
+        );
+        assert!(!runtime::inactive(&db, "neighbor", i64::MAX)?);
+    }
+    for bad in [
+        json!(["viewer", "foreign"]),
+        json!(["app", "app"]),
+        json!(null),
+    ] {
+        report["readyServices"] = bad;
+        assert_eq!(call(&rt, &report).await?.status(), 403);
     }
     let stream = call(&rt, &b).await?;
     {
@@ -2038,9 +2043,9 @@ async fn runtime_stream_scopes_claims_and_rejects_conflicting_results() -> Resul
             "UPDATE workloads SET process=? WHERE run=?",
             rusqlite::params![process, run],
         )?;
-        assert!(crate::companions::runtime_ready(c, run)?);
+        assert_eq!(crate::companions::reported_ready(c, run)?, ["viewer"]);
         c.execute("UPDATE workloads SET lost=1 WHERE run=?", [run])?;
-        assert!(!crate::companions::runtime_ready(c, run)?);
+        assert!(crate::companions::reported_ready(c, run)?.is_empty());
         c.execute("UPDATE workloads SET lost=0 WHERE run=?", [run])?;
     }
     assert_eq!(stream.headers()["content-type"], "text/event-stream");
@@ -3389,5 +3394,96 @@ async fn overlapping_schedule_ticks_queue_while_chat_stays_connected() -> Result
         assert!(workers.is_empty());
     }
     assert_eq!(queue::depth(&*app.db.lock().await, &agent.id())?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn heartbeats_preserve_idle_and_expiry_clears_readiness_until_fresh_report() -> Result<()> {
+    let (app, agent, run, token) = connected_chat().await?;
+    let db = app.db.lock().await;
+    let c = db.connection();
+    let mut report = json!({"op":"status","run":run,"agent":agent.id(),"sandbox":"sandbox","process":"proc","activity":"Busy","readyServices":[]});
+    // No activity-based policy or reported services are required.
+    artifacts::session(&db, &token, &report)?;
+    let mut status = Status::default();
+    snapshot::project(c, &run, reconcile::now(), &mut status)?;
+    assert_eq!(status.activity.as_deref(), Some("Busy"));
+    let config = json!({"reportedServices":["app"],"sleepPolicy":"Inactive","idleSeconds":300});
+    report["activity"] = json!("Idle");
+    report["readyServices"] = json!(["app"]);
+    for at in [1000, 1060, 1120, 1180, 1240] {
+        snapshot::record(c, &config, &report, at)?;
+    }
+    assert!(!runtime::inactive(&db, &run, 1299)?);
+    assert!(runtime::inactive(&db, &run, 1300)?);
+    snapshot::project(c, &run, 1419, &mut status)?;
+    assert_eq!(status.ready_services, Some(vec!["app".to_owned()]));
+    assert!(snapshot::fresh(status.last_reported_at.as_deref(), 1419));
+    assert!(!snapshot::fresh(status.last_reported_at.as_deref(), 1420));
+    snapshot::project(c, &run, 1420, &mut status)?;
+    assert_eq!(status.activity.as_deref(), Some("Unknown"));
+    assert_eq!(status.ready_services, Some(vec![]));
+    assert!(status.last_reported_at.is_some());
+    assert!(!runtime::inactive(&db, &run, 1420)?);
+    snapshot::record(c, &config, &report, 1421)?;
+    snapshot::project(c, &run, 1421, &mut status)?;
+    assert_eq!(status.activity.as_deref(), Some("Idle"));
+    assert_eq!(status.ready_services, Some(vec!["app".to_owned()]));
+    assert!(!runtime::inactive(&db, &run, 1421)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn resident_snapshot_reaches_run_status_expires_and_recovers() -> Result<()> {
+    let (app, agent, run, token) = connected_chat().await?;
+    let mut resident = app
+        .runs
+        .list(&Default::default())
+        .await?
+        .items
+        .pop()
+        .unwrap();
+    let mut workers = reconcile::Workers::new();
+    workers.insert(run.clone(), tokio::spawn(std::future::pending()));
+    app.db.lock().await.connection().execute(
+        "UPDATE runtime_sessions SET launch=json_set(launch,'$.reportedServices',json_array('app')) WHERE run=?",
+        [&run],
+    )?;
+    let mut snapshot = json!({"op":"status","run":run,"agent":agent.id(),"sandbox":"sandbox",
+                            "process":"proc","activity":"Busy","readyServices":["app"]});
+    let mut last = None;
+    for stage in ["initial", "report", "expire", "recover"] {
+        if stage == "expire" {
+            app.db.lock().await.connection().execute(
+                "UPDATE runtime_status SET expires=unixepoch()-1, reported=unixepoch()-181 WHERE run=?",[&run])?;
+        } else if stage != "initial" {
+            if stage == "recover" {
+                snapshot["activity"] = json!("Idle");
+            }
+            artifacts::initial_response(&app, &token, &snapshot).await?;
+        }
+        app.run(&resident, std::slice::from_ref(&agent), &mut workers, &[])
+            .await?;
+        resident = app.runs.get(&resident.name_any()).await?;
+        let status = resident.status.as_ref().unwrap();
+        assert_eq!(status.phase, "Running");
+        assert_eq!(status.last_reported_at.is_some(), stage != "initial");
+        if matches!(stage, "initial" | "expire") {
+            assert_eq!(status.activity.as_deref(), Some("Unknown"));
+            assert_eq!(status.ready_services, Some(vec![]));
+        } else {
+            assert_eq!(status.activity.as_deref(), snapshot["activity"].as_str());
+            assert_eq!(status.ready_services, Some(vec!["app".to_owned()]));
+            assert!(snapshot::fresh(
+                status.last_reported_at.as_deref(),
+                reconcile::now()
+            ));
+        }
+        if stage == "recover" {
+            assert_ne!(status.last_reported_at, last);
+        }
+        last = status.last_reported_at.clone();
+    }
+    workers.remove(&run).unwrap().abort();
     Ok(())
 }

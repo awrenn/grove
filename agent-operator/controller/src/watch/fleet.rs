@@ -198,6 +198,7 @@ pub(crate) fn run(r: &AgentRun) -> Item {
         uid: r.uid().unwrap_or_default(),
         name: r.name_any(),
         agent: owner(r).into(),
+        activity: r.status.as_ref().and_then(|s| s.activity.clone()),
         phase: r
             .status
             .as_ref()

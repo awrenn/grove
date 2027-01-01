@@ -119,7 +119,7 @@ Omit it to inherit `wakeGateway.idleSeconds` (default 300). One-shot runs
 are unaffected. A new connection always requests a wake, so clients with
 automatic retries can repeatedly wake an inactive agent.
 
-`Inactive` requires a harness that [reports activity](contracts.md#activity).
+`Inactive` requires a harness that [reports activity](contracts.md#runtime-status).
 If the harness never reports, Grove keeps the running resident awake.
 The operator stores activity per run and checks it again before retirement.
 
@@ -147,13 +147,11 @@ services:
     readiness: reported
 ```
 
-Use this mode only with a persistent harness that implements [runtime readiness](contracts.md#service-readiness). Inspect `AgentRun.status.readyServices` for the names explicitly reported ready. Do not combine reported readiness with `readyOnEvents: true`.
+Use this mode only with a persistent harness that implements [runtime readiness](contracts.md#runtime-status). Inspect `AgentRun.status.readyServices` for the names explicitly reported ready.
 
-For gateway-only access, Grove creates the Service and ingress policy while the harness starts. Agent-hosted Services always use the port name `app`, regardless of readiness mode. Its presence and the readiness of its endpoints do not authorize connections. The gateway requires the requested service in the active run's status before dialing and rechecks it before admission. An `unready` report blocks new admissions once reflected in status. Existing connections remain open.
+For gateway-only access, Grove creates the Service and ingress policy while the harness starts. Agent-hosted Services always use the port name `app`, regardless of readiness mode. Its presence and the readiness of its endpoints do not authorize connections. The gateway requires the requested service in the active run's status before dialing and rechecks it before admission. Withdrawing a service blocks new admissions once reflected in status. The gateway also checks the 180-second expiry independently. Existing connections remain open.
 
 Services shared with direct clients wait for the harness report before publication. Companion pods can initialize concurrently, but Grove waits for their private `app` upstream before publishing companion Services.
-
-For a persistent runtime that opens its authenticated `events` stream only after the listener is usable, set `services.app.readyOnEvents: true` on the agent-hosted service. Grove defers publication until the first subscription from the same run, sandbox and process. Reconnecting the delivery stream leaves the Service in place. This is a startup signal only. Leave the setting off for runtimes that subscribe early or do not use delivery events. The setting defaults to false and is pinned in the AgentRevision.
 
 ### Companion endpoints
 

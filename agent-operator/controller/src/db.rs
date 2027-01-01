@@ -40,15 +40,12 @@ pub fn open(path: impl AsRef<Path>, root: &str) -> Result<Store> {
  CREATE TABLE IF NOT EXISTS resident_schedules(run TEXT PRIMARY KEY REFERENCES runtime_sessions(run) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS hosted(task TEXT PRIMARY KEY REFERENCES runs(uid),host TEXT NOT NULL UNIQUE REFERENCES runs(uid),
     claimed INTEGER NOT NULL DEFAULT 0, cancel INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0);
- CREATE TABLE IF NOT EXISTS runtime_activity(
+ CREATE TABLE IF NOT EXISTS runtime_status(
    run TEXT PRIMARY KEY REFERENCES runtime_sessions(run) ON DELETE CASCADE,
-   agent TEXT NOT NULL, idle_until INTEGER);
- CREATE INDEX IF NOT EXISTS activity_by_agent ON runtime_activity(agent,idle_until);
- CREATE TABLE IF NOT EXISTS service_readiness(
-    run TEXT NOT NULL REFERENCES runtime_sessions(run) ON DELETE CASCADE,
-    service TEXT NOT NULL,sandbox TEXT NOT NULL,process TEXT NOT NULL,
-    PRIMARY KEY(run,service));
- CREATE TABLE IF NOT EXISTS runtime_ready(run TEXT PRIMARY KEY REFERENCES runtime_sessions(run) ON DELETE CASCADE,sandbox TEXT NOT NULL,process TEXT NOT NULL);
+   agent TEXT NOT NULL,sandbox TEXT NOT NULL,process TEXT NOT NULL,services TEXT NOT NULL,
+   activity TEXT NOT NULL,reported INTEGER NOT NULL,expires INTEGER NOT NULL,idle_until INTEGER);
+ CREATE INDEX IF NOT EXISTS status_idle ON runtime_status(agent,idle_until);
+ CREATE INDEX IF NOT EXISTS status_expiry ON runtime_status(agent,expires);
  CREATE TABLE IF NOT EXISTS workload_signers(run TEXT PRIMARY KEY REFERENCES runtime_sessions(run) ON DELETE CASCADE,secret BLOB NOT NULL,issued INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS handoffs(id TEXT PRIMARY KEY REFERENCES deliveries(id),accepted TEXT,result TEXT);
  CREATE TABLE IF NOT EXISTS run_tools(run TEXT PRIMARY KEY REFERENCES runs(uid), tools TEXT NOT NULL);
