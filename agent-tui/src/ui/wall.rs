@@ -1,6 +1,6 @@
 //! Pictures remain on the wall when their artists wake up.
 use super::{Canvas, Color, GOLD, MINT, ROSE, SKY, field::short_name};
-use crate::model::Fleet;
+use crate::model::Agent;
 use std::time::Duration;
 
 const PAPER: Color = Color::Rgb(247, 230, 192);
@@ -19,10 +19,8 @@ fn pigment(symbol: u8) -> Color {
     }
 }
 
-pub(super) fn draw(c: &mut Canvas, fleet: &Fleet, elapsed: Duration) {
-    let pictures: Vec<_> = fleet
-        .agents
-        .iter()
+pub(super) fn draw<'a>(c: &mut Canvas, agents: impl Iterator<Item = &'a Agent>, elapsed: Duration) {
+    let pictures: Vec<_> = agents
         .flat_map(|a| a.doodles.values().map(move |art| (&a.name, art)))
         .collect();
     let cols = usize::from(c.w / 16).min(pictures.len());

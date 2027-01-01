@@ -29,6 +29,10 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub(crate) fn visible(&self, show_suspended: bool) -> bool {
+        show_suspended || self.state != "Suspended"
+    }
+
     pub fn sleeping(&self) -> bool {
         self.state == "Suspended" || self.inactive
     }
@@ -359,10 +363,18 @@ impl Fleet {
     }
 
     pub fn tree(&self, folded: &HashSet<String>) -> Vec<Row<'_>> {
+        self.filtered_tree(folded, true)
+    }
+    pub(crate) fn filtered_tree(
+        &self,
+        folded: &HashSet<String>,
+        show_suspended: bool,
+    ) -> Vec<Row<'_>> {
+        let agents = self.agents.iter().filter(|a| a.visible(show_suspended));
         let mut children: HashMap<&str, Vec<&Agent>> = HashMap::new();
-        let ids: HashSet<_> = self.agents.iter().map(|a| a.uid.as_str()).collect();
+        let ids: HashSet<_> = agents.clone().map(|a| a.uid.as_str()).collect();
         let mut roots = vec![];
-        for a in &self.agents {
+        for a in agents.clone() {
             if !ids.contains(a.owner.as_str()) {
                 roots.push(a);
             } else {
@@ -372,7 +384,7 @@ impl Fleet {
         let mut rows = vec![];
         let mut seen = HashSet::new();
         // Also visit disconnected cycles. Folded descendants stay visited but hidden.
-        for root in roots.into_iter().chain(&self.agents) {
+        for root in roots.into_iter().chain(agents) {
             let mut stack = vec![(root, String::new(), true, true)];
             while let Some((a, prefix, last, visible)) = stack.pop() {
                 if !seen.insert(&a.uid) {

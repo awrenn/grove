@@ -66,6 +66,7 @@ pub struct View {
     sidebar: bool,
     field_collapsed: bool,
     pub cave: bool,
+    show_suspended: bool,
     outside: String,
     pub folded: HashSet<String>,
     pub selected: String,
@@ -86,9 +87,23 @@ impl View {
         self.links.insert(0, link);
         self.links.truncate(3);
     }
+    pub fn toggle_suspended(&mut self, f: &Fleet) {
+        self.show_suspended = !self.show_suspended;
+        self.step(f, 0);
+    }
+    fn hidden<'a>(&self, f: &'a Fleet) -> HashSet<&'a str> {
+        f.agents
+            .iter()
+            .filter(|a| !a.visible(self.show_suspended))
+            .map(|a| a.uid.as_str())
+            .collect()
+    }
     fn residents<'a>(&self, f: &'a Fleet) -> impl Iterator<Item = &'a Agent> + use<'a> {
         let cave = self.cave;
-        f.agents.iter().filter(move |a| a.sleeping() == cave)
+        let show = self.show_suspended;
+        f.agents
+            .iter()
+            .filter(move |a| a.sleeping() == cave && a.visible(show))
     }
     pub fn toggle_cave(&mut self, f: &Fleet) {
         if self.page != Page::Field {
@@ -106,16 +121,24 @@ impl View {
         if self.page == Page::Field {
             self.residents(f).map(|a| a.uid.as_str()).collect()
         } else if self.page == Page::Runs {
-            f.runs.iter().map(|r| r.uid.as_str()).collect()
+            let hidden = self.hidden(f);
+            f.runs
+                .iter()
+                .filter(|r| !hidden.contains(r.agent.as_str()))
+                .map(|r| r.uid.as_str())
+                .collect()
         } else {
-            f.tree(&self.folded)
+            f.filtered_tree(&self.folded, self.show_suspended)
                 .iter()
                 .map(|r| r.agent.uid.as_str())
                 .collect()
         }
     }
     pub fn refresh(&mut self, f: &Fleet, chat_uid: Option<&str>) {
-        if let Some(agent) = chat_uid.and_then(|uid| f.agent(uid)) {
+        if let Some(agent) = chat_uid
+            .and_then(|uid| f.agent(uid))
+            .filter(|a| a.visible(self.show_suspended))
+        {
             self.open(f, Page::Field);
             if self.cave != agent.sleeping() {
                 self.toggle_cave(f);
@@ -176,13 +199,15 @@ impl View {
             return;
         }
         if let Some(row) = f
-            .tree(&self.folded)
+            .filtered_tree(&self.folded, self.show_suspended)
             .iter()
             .find(|r| r.agent.uid == self.selected)
         {
             let closed = self.folded.contains(&self.selected);
             if collapse == Some(true) && (closed || !row.has_children) {
-                if f.agent(&row.agent.owner).is_some() {
+                if f.agent(&row.agent.owner)
+                    .is_some_and(|a| a.visible(self.show_suspended))
+                {
                     self.selected = row.agent.owner.clone();
                 }
             } else if collapse.unwrap_or(!closed) && row.has_children {
@@ -248,15 +273,26 @@ pub fn chat_shortcuts(frame: &mut Frame, reset: bool, switch: bool, confirming: 
     }
 }
 
-fn shortcuts(frame: &mut Frame, v: &View) {
+fn shortcuts(frame: &mut Frame, v: &View, f: &Fleet) {
     let mut entries = Vec::new();
-    entries.extend([("↑↓", "Move"), ("Tab", "View")]);
+    entries.extend([("↑↓", "Move"), ("Tab", "View"), ("b", "Order")]);
+    entries.push((
+        "S",
+        if frame.area().width < 58 {
+            if v.show_suspended { "Hide" } else { "Show" }
+        } else if v.show_suspended {
+            "Hide suspended"
+        } else {
+            "Show suspended"
+        },
+    ));
     if v.page != Page::Runs {
+        let suspended = f.agent(&v.selected).is_some_and(|a| a.state == "Suspended");
+        entries.push(("s", if suspended { "Resume" } else { "Suspend" }));
         entries.extend([("m", "Mail"), ("M", "Live"), ("w", "Create subagent")]);
     } else {
         entries.push(("PgUp/PgDn", "History"));
     }
-    entries.push(("b", "Order"));
     entries.push(("z", if v.cave { "Exit" } else { "Cave" }));
     if v.page == Page::Tree {
         entries.push(("←→", "Fold"));
@@ -304,10 +340,17 @@ pub fn draw_in(
         return;
     }
     if !chat {
-        shortcuts(frame, v);
+        shortcuts(frame, v, f);
     }
     let h = h - 1;
     let w = area.width;
+    let hidden = v.hidden(f);
+    let runs_in_view = f.runs.iter().filter(|r| !hidden.contains(r.agent.as_str()));
+    let visible_runs = if v.page == Page::Runs {
+        runs_in_view.clone().collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let rail = if v.page == Page::Field {
         if v.field_collapsed || w < 33 {
             0
@@ -344,7 +387,7 @@ pub fn draw_in(
         );
         for (i, id) in ids.iter().enumerate().skip(first).take(rows) {
             let name = if v.page == Page::Runs {
-                f.runs[i].name.as_str()
+                visible_runs[i].name.as_str()
             } else {
                 f.agent(id).map_or("", |a| a.name.as_str())
             };
@@ -383,12 +426,16 @@ pub fn draw_in(
     c.text(2, 0, 12, "◆ GROVE", MINT);
     if w >= 36 {
         c.text(12, 0, w - 25, target, MUTED);
-        let live = f.runs.iter().filter(|r| r.phase == "Running").count();
+        let live = runs_in_view.filter(|r| r.phase == "Running").count();
         c.text(
             w - 24,
             0,
             w,
-            &format!("{} agents   ● {} running", f.agents.len(), live),
+            &format!(
+                "{} agents   ● {} running",
+                f.agents.len() - hidden.len(),
+                live
+            ),
             MINT,
         );
     }
@@ -404,7 +451,8 @@ pub fn draw_in(
     let live_link = v
         .links
         .first()
-        .and_then(|link| Some((f.agent(&link.source)?, f.agent(&link.destination)?)));
+        .and_then(|link| Some((f.agent(&link.source)?, f.agent(&link.destination)?)))
+        .filter(|(a, b)| a.visible(v.show_suspended) && b.visible(v.show_suspended));
     if let Some((from, to)) = live_link {
         c.text(
             29,
@@ -430,6 +478,7 @@ pub fn draw_in(
     if v.page == Page::Field {
         let residents = v.residents(f).collect::<Vec<_>>();
         v.meadow.cave = v.cave;
+        v.meadow.show_suspended = v.show_suspended;
         v.meadow.chat_bubble = v.chat_bubble;
         v.meadow.draw(
             &mut c,
@@ -441,12 +490,16 @@ pub fn draw_in(
         );
         return;
     }
-    let tree = if runs { vec![] } else { f.tree(&v.folded) };
-    let n = if runs { f.runs.len() } else { tree.len() };
+    let tree = if runs {
+        vec![]
+    } else {
+        f.filtered_tree(&v.folded, v.show_suspended)
+    };
+    let n = if runs { visible_runs.len() } else { tree.len() };
     let detail = if h >= 20 { 6 } else { 0 };
     let page = (h - 4 - detail) as usize;
     let index = if runs {
-        f.runs.iter().position(|r| r.uid == v.selected)
+        visible_runs.iter().position(|r| r.uid == v.selected)
     } else {
         tree.iter().position(|r| r.agent.uid == v.selected)
     }
@@ -499,7 +552,7 @@ pub fn draw_in(
             c.text(0, y, 2, "▌", SKY);
         }
         let (uid, label, phase, info, x) = if runs {
-            let r = &f.runs[i];
+            let r = visible_runs[i];
             (
                 &r.agent,
                 r.name.as_str(),
@@ -565,7 +618,7 @@ pub fn draw_in(
         } else {
             c.text(x + 6, y, end - 1, label, INK);
         }
-        let id = if runs { &f.runs[i].uid } else { uid };
+        let id = if runs { &visible_runs[i].uid } else { uid };
         c.text(id_x, y, id_x + id_width.saturating_sub(2), id, MUTED);
         c.text(state, y, right - 1, phase, phase_color(phase));
         c.text(right, y, w - 1, info, MUTED);
@@ -596,12 +649,12 @@ pub fn draw_in(
             c.band(i, PANEL);
         }
         let run = if runs {
-            Some(&f.runs[index])
+            Some(visible_runs[index])
         } else {
             f.runs.iter().find(|r| r.agent == tree[index].agent.uid)
         };
         let uid = if runs {
-            &f.runs[index].agent
+            &visible_runs[index].agent
         } else {
             &tree[index].agent.uid
         };

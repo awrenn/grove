@@ -55,6 +55,7 @@ fn resolve_context(explicit: Option<String>) -> Result<String> {
         .context("Set kubeconfig current-context or pass --context NAME")
 }
 
+mod manage;
 mod token;
 fn main() -> Result<()> {
     let mut context = None;
@@ -173,7 +174,7 @@ fn main() -> Result<()> {
             "--once" => once = true,
             "-h" | "--help" => {
                 println!(
-                    "grove [--gateway HOST[:PORT] | --context NAME] [-n NAMESPACE] [--identity NAME] [--once | --check-chat AGENT | --codex AGENT | --chat AGENT] [--thread new|UUID] [--model MODEL]\nConnection priority: --gateway or --context, GROVE_GATEWAY, ~/.grove/config, kubeconfig.\nTab or c cycles views. 1 Tree   2 Runs   3 Field   w Create subagent   b order   z cave   m mailbox   M live Codex\ngrove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]\ngrove logout\ngrove credentials list | pending | approve ID | reject ID | revoke ID | link PROVIDER | add METHOD | replace ID METHOD [--user NAME] [--expires UNIX_TIME]\ngrove agent request JSON\ngrove identity init --username NAME | status | devices | requests | renew | history\ngrove identity request --username NAME\ngrove users create NAME --request FILE --kube-user SUBJECT [--workspace NAME --openshell PATH]\ngrove users rbac grant|revoke NAME --kube-user SUBJECT [--workspace NAME --openshell PATH (grant only)]\ngrove users pending | approve ID | list | audit | disconnect NAME | suspend NAME | resume NAME\ngrove render --input JSON"
+                    "grove [--gateway HOST[:PORT] | --context NAME] [-n NAMESPACE] [--identity NAME] [--once | --check-chat AGENT | --codex AGENT | --chat AGENT] [--thread new|UUID] [--model MODEL]\nConnection priority: --gateway or --context, GROVE_GATEWAY, ~/.grove/config, kubeconfig.\nTab or c cycles views. 1 Tree   2 Runs   3 Field   s Suspend/resume   S Show/hide suspended   w Create subagent   b order   z cave   m mailbox   M live Codex\ngrove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]\ngrove logout\ngrove credentials list | pending | approve ID | reject ID | revoke ID | link PROVIDER | add METHOD | replace ID METHOD [--user NAME] [--expires UNIX_TIME]\ngrove agent request JSON\ngrove identity init --username NAME | status | devices | requests | renew | history\ngrove identity request --username NAME\ngrove users create NAME --request FILE --kube-user SUBJECT [--workspace NAME --openshell PATH]\ngrove users rbac grant|revoke NAME --kube-user SUBJECT [--workspace NAME --openshell PATH (grant only)]\ngrove users pending | approve ID | list | audit | disconnect NAME | suspend NAME | resume NAME\ngrove render --input JSON"
                 );
                 #[cfg(feature = "proxy")]
                 println!("grove proxy --help\n{}", grove_proxy_cli::ssh::USAGE);
@@ -278,6 +279,7 @@ fn watch(
     let mut f = Fleet::default();
     let mut v = View::default();
     let mut notice = None;
+    let mut dialog: Option<manage::Dialog> = None;
     let mut failure = None;
     let mut last = None::<Instant>;
     let mut busy = false;
@@ -380,6 +382,7 @@ fn watch(
             .as_ref()
             .filter(|panel| panel.agent_uid() == v.selected)
             .and_then(chat::Chat::bubble);
+        dirty |= dialog.as_mut().is_some_and(manage::Dialog::poll);
         if dirty || v.page == Page::Field || chat.is_some() {
             let status = match &failure {
                 Some(e) => {
@@ -420,6 +423,9 @@ fn watch(
                         failure.is_some() || notice.is_some(),
                     )
                 }
+                if let Some(d) = &dialog {
+                    d.draw(frame);
+                }
             })?;
             dirty = false;
         }
@@ -455,8 +461,42 @@ fn watch(
             }
             continue;
         }
+        let connected = enrolled && v.connected == Some(true) && failure.is_none();
+        if let Some(d) = &mut dialog {
+            let current = if connected {
+                f.agent(&v.selected)
+            } else {
+                None
+            };
+            if key.kind == KeyEventKind::Press
+                && d.key(key.code, current, &chat_target, term.get_frame().area())
+            {
+                dialog = None;
+            }
+            continue;
+        }
         notice = None;
         match key.code {
+            K::Char('S') if key.kind == KeyEventKind::Press => v.toggle_suspended(&f),
+            K::Char('s')
+                if v.page != Page::Runs
+                    && key.kind == KeyEventKind::Press
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if !connected {
+                    notice = Some("Agent management needs a connected Grove identity");
+                } else if let Some(a) = f.agent(&v.selected) {
+                    if a.state == "Deleting" {
+                        notice = Some("Agent is already deleting");
+                    } else {
+                        dialog = Some(manage::Dialog::new(a));
+                    }
+                } else {
+                    notice = Some("Select an agent first");
+                }
+            }
             K::Char('w') if v.page != Page::Runs => {
                 if !enrolled || v.connected != Some(true) || failure.is_some() {
                     notice = Some("Create subagent needs a connected Grove identity");

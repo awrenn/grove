@@ -11,6 +11,7 @@ const DUSK: Color = Color::Rgb(18, 30, 51);
 #[derive(Default)]
 pub(super) struct Meadow {
     pub cave: bool,
+    pub(super) show_suspended: bool,
     pub(super) chat_bubble: Option<&'static str>,
     last: Option<Instant>,
     time: f32,
@@ -228,10 +229,12 @@ impl Meadow {
         if c.h >= 14 {
             field.top = field.top.max(5);
         }
+        let show = self.show_suspended;
+        let agents_in_view = f.agents.iter().filter(|a| a.visible(show));
         let wall = self.cave
             && c.w >= 16
             && field.bottom >= 12 + field.height
-            && f.agents.iter().any(|a| !a.doodles.is_empty());
+            && agents_in_view.clone().any(|a| !a.doodles.is_empty());
         if wall {
             field.top = 12;
         } else {
@@ -290,7 +293,7 @@ impl Meadow {
             if wall {
                 super::wall::draw(
                     c,
-                    f,
+                    agents_in_view,
                     now.duration_since(*self.wall_since.get_or_insert(now)),
                 );
             }
@@ -302,7 +305,7 @@ impl Meadow {
             c.text(1, 2, c.w, &title, GOLD);
         } else {
             scenery(c, field, self.time);
-            let count = f.agents.len() - residents.len();
+            let count = agents_in_view.count() - residents.len();
             if c.w < 32 {
                 c.text(1, 2, c.w, &format!("◢█∩█◣ Cave {count}"), GOLD);
             } else if field.top >= 5 {
@@ -917,11 +920,65 @@ mod tests {
     }
 
     #[test]
+    fn suspended_filter_keeps_idle_agents_children_and_run_selection() {
+        let mut f = fleet(3);
+        f.agents[0].state = "Suspended".into();
+        f.agents[1].owner = "0".into();
+        f.agents[2].inactive = true;
+        for uid in ["0", "1"] {
+            f.runs.push(crate::model::Run {
+                uid: format!("run-{uid}"),
+                name: format!("job-{uid}"),
+                agent: uid.into(),
+                phase: "Running".into(),
+                activity: None,
+                started: String::new(),
+            });
+        }
+        let mut v = View::default();
+        v.refresh(&f, None);
+        assert_eq!(v.ids(&f), ["1", "2"]);
+        v.fold(&f, Some(true));
+        assert_eq!(v.selected, "1");
+        v.open(&f, Page::Runs);
+        v.toggle_sidebar();
+        assert_eq!(v.ids(&f), ["run-1"]);
+        let mut term = Terminal::new(TestBackend::new(110, 32)).unwrap();
+        term.draw(|frame| draw(frame, &f, &mut v, "", "live", false))
+            .unwrap();
+        let text = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(!text.contains("job-0"));
+        assert!(text.contains("› 1 job-1"));
+        assert!(text.contains("2 agents   ● 1 running"));
+        v.toggle_suspended(&f);
+        assert_eq!(v.ids(&f), ["run-0", "run-1"]);
+        assert_eq!(v.selected, "run-1");
+        v.toggle_cave(&f);
+        assert_eq!(v.ids(&f), ["0", "2"]);
+        v.toggle_suspended(&f);
+        assert_eq!(v.ids(&f), ["2"]);
+        assert_eq!(v.selected, "2");
+        f.agents[2].state = "Suspended".into();
+        v.refresh(&f, None);
+        assert!(v.selected.is_empty());
+        f.agents[0].state = "Enabled".into();
+        v.open(&f, Page::Tree);
+        assert_eq!(v.ids(&f), ["0", "1"]);
+    }
+
+    #[test]
     fn sleeping_agents_have_their_own_order() {
         let mut f = fleet(5);
         f.agents[1].state = "Suspended".into();
         f.agents[4].state = "Suspended".into();
         let mut v = View::default();
+        v.toggle_suspended(&f);
         v.open(&f, Page::Field);
         v.step(&f, 1);
         assert_eq!(v.selected, "2");
