@@ -48,7 +48,7 @@ pub struct Session {
 }
 impl Session {
     pub fn inbox(target: Target) -> Self {
-        Self::start(target, mailbox::Inbox)
+        Self::start(target, mailbox::Inbox(None))
     }
     fn start(target: Target, backend: impl Backend) -> Self {
         let (tx, commands) = tokio::sync::mpsc::channel(1);

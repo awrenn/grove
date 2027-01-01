@@ -320,14 +320,7 @@ impl Tower {
             .border_style(Style::new().fg(EDGE))
             .bg(INDIGO)
             .padding(Padding::horizontal(1))
-            .title(
-                Line::from(if locked {
-                    " Decision · Main "
-                } else {
-                    " Main "
-                })
-                .fg(DIM),
-            );
+            .title(Line::from(if locked { " Decision " } else { " Tower chat " }).fg(DIM));
         let inner = block.inner(body);
         frame.render_widget(block, body);
         let content = if let Some(reply) = reply {
@@ -337,7 +330,7 @@ impl Tower {
                 Text::from(vec![
                     Line::from("✦  Awaiting a decision").fg(GOLD).bold(),
                     Line::default(),
-                    Line::from("You can leave the tower. The decision will arrive in Main.")
+                    Line::from("Stay here for the reply. Reopening starts a fresh conversation.")
                         .fg(DIM),
                 ])
             } else {
@@ -362,7 +355,7 @@ impl Tower {
             input(
                 frame,
                 edit,
-                " F1  Chat ",
+                " ^G  Chat ",
                 &chat.draft,
                 "Ask a question…",
                 (self.page == Page::Talk).then_some(chat.draft.len()),
@@ -418,9 +411,9 @@ impl Tower {
         self.paperwork(frame, form, state, color);
         self.conversation(chat, frame, talk, reply);
         let info = if chat.dead && self.submitted.is_some() {
-            "Disconnected · check Main for the decision"
+            "Disconnected · check Tree before retrying"
         } else if reply.is_some() {
-            "Reply saved in Main"
+            "Decision received"
         } else if self.page == Page::Edit(3)
             && !self.note.starts_with("Use ")
             && !self.note.starts_with("Instructions required")
@@ -441,16 +434,16 @@ impl Tower {
         );
         let legend = match self.page {
             Page::Review => " Enter submit   Esc edit   PgUp/Dn scroll",
-            Page::Filing => " Sending via Main…",
+            Page::Filing => " Sending…",
             Page::Done if state == "REVISE" => " Tab revise   Esc leave   PgUp/Dn scroll",
             Page::Done => " Esc leave   PgUp/Dn scroll",
             _ if area.width >= 91 => {
-                " Tab field   F1 chat   F2 review   Enter ask / newline   ^U clear   PgUp/Dn chat   Esc leave"
+                " Tab field   ^G chat   ^R review   Enter ask / newline   ^U clear   PgUp/Dn chat   Esc leave"
             }
             _ if area.width >= 70 => {
-                " Tab field   F1 chat   F2 review   Enter ask / newline   Esc leave"
+                " Tab field   ^G chat   ^R review   Enter ask / newline   Esc leave"
             }
-            _ => " Tab field   F1 chat   F2 review   Esc leave",
+            _ => " Tab field   ^G chat   ^R review   Esc leave",
         };
         frame.render_widget(Paragraph::new(legend).fg(MINT).bg(INDIGO), keys);
     }

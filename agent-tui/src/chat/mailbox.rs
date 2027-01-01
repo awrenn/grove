@@ -136,12 +136,15 @@ struct Mailbox<'a> {
     pods: crate::events::Operator,
     name: &'a str,
     uid: &'a str,
-
+    conversation: Option<&'a str>,
     cutoff: i64,
 }
 impl Mailbox<'_> {
     async fn rpc(&self, after: i64, body: Option<&str>, reset: bool) -> Result<Value> {
         let mut req = json!({"name":self.name,"uid":self.uid,"after":after,"body":body});
+        if let Some(key) = self.conversation {
+            req["conversation"] = json!(key);
+        }
         if self.cutoff > 0 {
             req["cutoff"] = json!(self.cutoff);
         }
@@ -154,14 +157,14 @@ impl Mailbox<'_> {
         tokio::time::timeout(Duration::from_secs(20), self.rpc(after, body, reset)).await?
     }
 }
-pub(super) struct Inbox;
+pub(super) struct Inbox(pub(super) Option<String>);
 impl Backend for Inbox {
     fn label(&self) -> String {
         String::new()
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            reset: true,
+            reset: self.0.is_none(),
             ..Default::default()
         }
     }
@@ -176,7 +179,9 @@ impl Backend for Inbox {
             uid,
         } = target;
         let (ctx, ns, name, uid) = (ctx.as_str(), ns.as_str(), name.as_str(), uid.as_str());
+        let id = self.0.as_deref().unwrap_or("Main");
         let mut mail = Mailbox {
+            conversation: self.0.as_deref(),
             cutoff: 0,
             pods: crate::events::operator_connection(ctx, ns).await?,
             name,
@@ -185,7 +190,7 @@ impl Backend for Inbox {
         let mut after = 0;
         let mut lines = Vec::new();
         let mut reply = Reply::default();
-        tx.send(Update::Threads(vec!["Main".into()]))?;
+        tx.send(Update::Threads(vec![id.into()]))?;
         while let Some(action) = rx.recv().await {
             if matches!(action, Action::Reset) {
                 let Ok(response) = mail.call(after, None, true).await else {
@@ -266,7 +271,7 @@ impl Backend for Inbox {
                     ))?;
                     let enabled = page["enabled"] == true;
                     tx.send(Update::History(Thread {
-                        id: "Main".into(),
+                        id: id.into(),
                         messages: lines.clone(),
                         can_send: enabled,
                         busy: false,

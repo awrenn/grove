@@ -263,7 +263,7 @@ pub fn chat_shortcuts(frame: &mut Frame, reset: bool, switch: bool, confirming: 
     } else {
         let mut keys = vec![("Esc", "Close"), ("Enter", "Send")];
         if reset {
-            keys.extend([("F2", "Create subagent"), ("^N", "New chat")]);
+            keys.extend([("^G", "Wizard Tower"), ("^N", "New chat")]);
         }
         if switch {
             keys.push(("Tab", "Thread"));

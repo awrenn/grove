@@ -452,7 +452,10 @@ fn watch(
             if key.code != K::Esc && panel.tower_blocked(&f, term.get_frame().area()).is_some() {
                 continue;
             }
-            if key.code == K::F(2) && !panel.is_tower() {
+            if key.code == K::Char('g')
+                && key.modifiers == KeyModifiers::CONTROL
+                && !panel.is_tower()
+            {
                 panel.open_desk(&chat_target.0, &chat_target.1);
                 continue;
             }
