@@ -235,7 +235,7 @@ impl Live {
                 name,
                 agent,
                 phase,
-                activity: _,
+                activity,
                 started,
             } => {
                 self.remove_run(f, &uid, now);
@@ -244,6 +244,7 @@ impl Live {
                     name: text(&name),
                     agent,
                     phase: text(&phase),
+                    activity,
                     started: text(&started),
                 };
                 if run.active() {
@@ -288,6 +289,28 @@ mod tests {
             last_run: Some(100),
             appearance: None,
             doodles: Default::default(),
+        }
+    }
+    #[test]
+    fn activity_deltas_replace_the_same_running_row() {
+        let mut live = Live::default();
+        let mut f = Fleet::default();
+        for (i, state) in ["Idle", "Busy", "Idle"].into_iter().enumerate() {
+            let mut row = run("resident");
+            if let Item::Run { activity, .. } = &mut row {
+                *activity = Some(state.into());
+            }
+            live.apply(
+                &mut f,
+                Change {
+                    updated: vec![agent(), row],
+                    removed: vec![],
+                },
+                100,
+                i == 0,
+            );
+            assert_eq!(f.runs.len(), 1);
+            assert_eq!(f.runs[0].activity.as_deref(), Some(state));
         }
     }
     #[test]

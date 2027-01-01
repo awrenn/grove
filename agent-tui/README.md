@@ -138,7 +138,7 @@ Agents can call `agents.pin_doodle(key="sun", bitmap="..y../.yyy./yyyyy/.yyy./..
 
 ## Field
 
-Press `3` to visit the meadow, or cycle there with Tab or `c`. The avatars wander and hop for atmosphere. A green dot means the operator reports a running invocation. Only a real message event triggers the speech bubbles, approach and travelling diamond. The arrow points toward the destination. The animation shows a send and carries no message text or read receipt.
+Press `3` to visit the meadow, or cycle there with Tab or `c`. The avatars wander and hop for atmosphere. A green dot means the operator reports a running invocation. When a running harness reports `Busy`, the dot becomes a gold star and the critter randomly picks typing, reading, juggling or singing. These animations are for fun. They reveal nothing about the task. Only a real message event triggers the speech bubbles, approach and travelling diamond. The arrow points toward the destination. The animation shows a send and carries no message text or read receipt.
 
 Use `j` and `k` to highlight friends and see full names below the field. Tree folds do not hide anyone here. Try a 120 × 34 terminal for the larger sprites and skyline. On smaller screens the sprites shrink and selection pages through the fleet. Both endpoints must be on screen to see a connecting line.
 

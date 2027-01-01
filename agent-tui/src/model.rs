@@ -48,6 +48,7 @@ pub struct Run {
     pub name: String,
     pub agent: String,
     pub phase: String,
+    pub activity: Option<String>,
     pub started: String,
 }
 
@@ -308,6 +309,7 @@ impl Fleet {
                         } else {
                             phase
                         },
+                        activity: item["status"]["activity"].as_str().map(str::to_owned),
                         started: field(item, "/metadata/creationTimestamp"),
                     };
                     // AgentRun has no completion field. The most recent status

@@ -25,6 +25,75 @@ struct Friend {
     y: f32,
     phase: f32,
     asleep: bool,
+    work: Option<Work>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Work {
+    Typing,
+    Reading,
+    Juggling,
+    Singing,
+}
+
+impl Work {
+    fn random() -> Self {
+        use rand::seq::SliceRandom;
+        *[Self::Typing, Self::Reading, Self::Juggling, Self::Singing]
+            .choose(&mut rand::thread_rng())
+            .unwrap()
+    }
+
+    // Stay inside the sprite footprint, leaving the hat and message row clear.
+    fn draw(self, c: &mut Canvas, x: u16, y: u16, roomy: bool, t: f32) {
+        let frame = (t * 5.) as usize % 8;
+        if !roomy {
+            let glyph = match self {
+                Self::Typing => ["▥", "▤"],
+                Self::Reading => ["◧", "◨"],
+                Self::Juggling => ["●", "○"],
+                Self::Singing => ["♪", "♫"],
+            };
+            c.text(x + 5, y, x + 6, glyph[frame / 4], GOLD);
+            return;
+        }
+        match self {
+            Self::Typing => {
+                c.text(x - 3, y + 1, x + 4, "╰▥▥▥▥▥╯", SKY);
+                let key = x - 2 + [0, 3, 1, 2, 4, 1, 3, 2][frame];
+                c.text(key, y + 1, key + 1, "▀", GOLD);
+            }
+            Self::Reading => {
+                let book = ["╰──┴──╯", "╰──┴─╱╯", "╰──┴╱─╯", "╰─╲┴──╯"];
+                c.text(x - 3, y + 1, x + 4, book[frame / 2], GOLD);
+            }
+            Self::Juggling => {
+                for (offset, color) in [(0, ROSE), (3, GOLD), (6, SKY)] {
+                    let (dx, lift) = [
+                        (0, 0),
+                        (1, 1),
+                        (3, 2),
+                        (6, 2),
+                        (9, 2),
+                        (11, 1),
+                        (12, 0),
+                        (11, 0),
+                        (1, 0),
+                    ][((t * 7.) as usize + offset) % 9];
+                    let col = x - 6 + dx;
+                    c.text(col, y - lift, col + 1, "●", color);
+                }
+            }
+            Self::Singing => {
+                for (col, beat, note, color) in [
+                    (x - 6, frame, "♪", SKY),
+                    (x + 6, (frame + 4) % 8, "♫", ROSE),
+                ] {
+                    c.text(col, y - beat as u16 / 3, col + 1, note, color);
+                }
+            }
+        }
+    }
 }
 
 impl Friend {
@@ -84,6 +153,7 @@ impl Field {
                     x,
                     y,
                     asleep: false,
+                    work: None,
                     phase: (h % 10007) as f32 / 113.,
                 }
             })
@@ -99,7 +169,7 @@ impl Meadow {
         self.time += dt;
         for i in 0..self.friends.len() {
             let p = &self.friends[i];
-            if p.asleep {
+            if p.asleep || p.work.is_some() {
                 continue;
             }
             let peer = links.iter().find_map(|e| {
@@ -184,12 +254,20 @@ impl Meadow {
             self.friends = field.spawn(agents);
             self.size = (c.w, c.h, field.top);
         }
+        // A scheduled invocation and its resident can be running together.
+        let mut running = std::collections::HashMap::new();
+        for run in f.runs.iter().filter(|r| r.phase == "Running") {
+            *running.entry(run.agent.as_str()).or_insert(false) |=
+                run.activity.as_deref() == Some("Busy");
+        }
         for p in &mut self.friends {
-            p.asleep = self.cave
-                || !f
-                    .runs
-                    .iter()
-                    .any(|r| r.agent == p.uid && r.phase == "Running");
+            let busy = running.get(p.uid.as_str());
+            p.asleep = self.cave || busy.is_none();
+            if !self.cave && busy == Some(&true) {
+                p.work.get_or_insert_with(Work::random);
+            } else {
+                p.work = None;
+            }
         }
         let now = Instant::now();
         let dt = self
@@ -256,6 +334,7 @@ impl Meadow {
             let (x, y) = p.pos();
             let t = self.time + p.phase;
             let hop = !p.asleep
+                && p.work.is_none()
                 && field.roomy()
                 && ((t * 4.3).sin() > 0.74 || role.is_some_and(|(_, age)| age < 0.35));
             let face_y = y + if field.roomy() { 2 - u16::from(hop) } else { 1 };
@@ -300,6 +379,9 @@ impl Meadow {
                 Rect::new(x - 2, face_y, 5, 1),
                 Style::new().fg(BG).bg(tint).bold(),
             );
+            if let Some(work) = p.work {
+                work.draw(c, x, face_y, field.roomy(), t);
+            }
             if let Some(badge) = self.chat_bubble.filter(|_| a.uid == selected) {
                 c.text(x, face_y - 1, x + 5, badge, GOLD);
             } else if p.asleep {
@@ -333,7 +415,9 @@ impl Meadow {
                 &name,
                 if selected == a.uid { GOLD } else { INK },
             );
-            if !p.asleep {
+            if p.work.is_some() {
+                c.text(left - 1, line, left, "✦", GOLD);
+            } else if !p.asleep {
                 c.text(left - 1, line, left, "●", MINT);
             }
         }
@@ -359,7 +443,10 @@ impl Meadow {
             } else {
                 &a.state
             };
-            let detail = format!("{}    {}    {}", a.name, state, a.profiles);
+            let detail = match self.friends[current - start].work {
+                Some(work) => format!("{}    Busy · {work:?}    {}", a.name, a.profiles),
+                None => format!("{}    {}    {}", a.name, state, a.profiles),
+            };
             c.text(
                 2,
                 c.h - 1,
@@ -607,6 +694,7 @@ mod tests {
             name: "run".into(),
             agent: "0".into(),
             phase: "Running".into(),
+            activity: Some("Busy".into()),
             started: String::new(),
         });
         assert!(render(&f, &mut v).contains("(·· )"));
@@ -643,11 +731,82 @@ mod tests {
             name: "run".into(),
             agent: "0".into(),
             phase: "Running".into(),
+            activity: None,
             started: String::new(),
         });
         term.draw(|frame| draw(frame, &f, &mut v, "", "live", false))
             .unwrap();
         assert!(!v.meadow.friends[0].asleep);
+    }
+
+    #[test]
+    fn busy_resident_animates_alongside_schedule_until_idle() {
+        let mut f = fleet(2);
+        let mut v = View::default();
+        v.open(&f, Page::Field);
+        let mut term = Terminal::new(TestBackend::new(110, 34)).unwrap();
+        let mut render = |f: &Fleet, v: &mut View| {
+            term.draw(|frame| draw(frame, f, v, "", "live", false))
+                .unwrap();
+            assert!(v.meadow.friends[1].work.is_none());
+            v.meadow.friends[0].work
+        };
+        for uid in ["resident", "schedule"] {
+            f.runs.push(crate::model::Run {
+                uid: uid.into(),
+                name: uid.into(),
+                agent: "0".into(),
+                phase: "Running".into(),
+                activity: None,
+                started: String::new(),
+            });
+        }
+        assert_eq!(render(&f, &mut v), None);
+        f.runs[0].activity = Some("Busy".into());
+        let work = render(&f, &mut v).unwrap();
+        f.runs.reverse();
+        assert_eq!(render(&f, &mut v), Some(work));
+        for state in ["Idle", "Unknown"] {
+            f.runs[1].activity = Some(state.into());
+            assert_eq!(render(&f, &mut v), None);
+            assert!(!v.meadow.friends[0].asleep);
+        }
+        f.runs[1].phase = "Lost".into();
+        f.runs[1].activity = Some("Busy".into());
+        assert_eq!(render(&f, &mut v), None);
+    }
+
+    #[test]
+    fn props_animate_without_touching_faces_bubbles_or_names() {
+        for roomy in [true, false] {
+            for work in [Work::Typing, Work::Reading, Work::Juggling, Work::Singing] {
+                let mut frames = std::collections::HashSet::new();
+                for i in 0..20 {
+                    let mut buf = Buffer::empty(Rect::new(0, 0, 19, 6));
+                    let mut c = Canvas {
+                        buf: &mut buf,
+                        w: 19,
+                        h: 6,
+                    };
+                    work.draw(&mut c, 9, 3, roomy, i as f32 / 10.);
+                    for (index, cell) in buf.content.iter().enumerate() {
+                        if cell.symbol() == " " {
+                            continue;
+                        }
+                        let dx = (index % 19).abs_diff(9);
+                        let row = index / 19;
+                        if roomy {
+                            assert!(dx <= 7 && (1..=4).contains(&row));
+                            assert!(row == 1 || row == 4 || dx > 4);
+                        } else {
+                            assert!(dx == 5 && row == 3);
+                        }
+                    }
+                    frames.insert(buf.content.iter().map(|c| c.symbol()).collect::<String>());
+                }
+                assert!(frames.len() > 1, "{work:?}");
+            }
+        }
     }
 
     #[test]
