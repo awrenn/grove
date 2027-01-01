@@ -366,7 +366,7 @@ pub async fn inspect(app: &App, a: &Agent, st: &mut Status) -> Result<Option<Age
         return Ok(None);
     };
     st.latest_revision = Some(latest.reference());
-    let active:Option<String>=db.query_row("SELECT uid FROM runs WHERE agent=? AND phase NOT IN ('succeeded','failed','cancelled','lost')",[a.id()],|r|r.get(0)).optional()?;
+    let active:Option<String>=db.query_row("SELECT uid FROM runs WHERE agent=? AND NOT EXISTS(SELECT 1 FROM hosted WHERE task=uid) AND phase NOT IN ('succeeded','failed','cancelled','lost')",[a.id()],|r|r.get(0)).optional()?;
     let mut serving = None;
     if let Some(uid) = active {
         serving = for_run(db, &uid)?;

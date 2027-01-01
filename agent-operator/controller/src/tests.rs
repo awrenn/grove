@@ -3134,3 +3134,260 @@ async fn explicit_sleep_policy_overrides_runtime_mode() -> Result<()> {
     }
     Ok(())
 }
+
+async fn connected_chat() -> Result<(App, Agent, String, String)> {
+    let (app, _, _) = fixture().await;
+    let mut agent = app
+        .create_agent(
+            "awake",
+            Definition {
+                instructions: "chat".into(),
+                ..Default::default()
+            },
+            &app.root,
+            &app.root,
+        )
+        .await?;
+    agent.spec.runtime = Some(RuntimePolicy {
+        mode: Mode::Persistent,
+        ..Default::default()
+    });
+    app.reconcile_agent(&agent, &[], &[], &[]).await?;
+    let resident = app
+        .runs
+        .list(&Default::default())
+        .await?
+        .items
+        .pop()
+        .unwrap();
+    let host = resident.uid().unwrap();
+    let agent_id = agent.id();
+    let token = format!("rt1.{}", hash("hosted"));
+    app.leases.update(
+        &agent_id,
+        leases::Deadlines {
+            idle_seconds: None,
+            active: i64::MAX,
+            warm: i64::MAX,
+        },
+    );
+    {
+        let mut store = app.db.lock().await;
+        login(&mut store, &agent, &host);
+        let c = store.connection();
+        c.execute(
+            "INSERT INTO workloads(run,sandbox,process) VALUES(?,'sandbox','proc')",
+            [&host],
+        )?;
+        c.execute(
+            "INSERT INTO runtime_sessions(run,digest,launch,claimed) VALUES(?,?,?,1)",
+            rusqlite::params![
+                host,
+                hash(&token),
+                json!({"persistent":true,"agent":agent_id,"run":host}).to_string()
+            ],
+        )?;
+    }
+    Ok((app, agent, host, token))
+}
+
+#[tokio::test]
+async fn schedule_runs_in_connected_resident_with_independent_receipts() -> Result<()> {
+    let (app, agent, host, token) = connected_chat().await?;
+    let agent_id = agent.id();
+    let request = |op: &str| json!({"op":op,"agent":agent_id,"run":host,"sandbox":"sandbox","process":"proc","schedules":true});
+    artifacts::initial_response(&app, &token, &request("events")).await?;
+    let mut workers = reconcile::Workers::new();
+    let agents = std::slice::from_ref(&agent);
+    for index in [4, 0, 1, 2, 3] {
+        let mut spec = AgentRunSpec::new(Invocation::named(agent_id.clone(), "scheduled".into()));
+        spec.schedule_uid = Some("cron".into());
+        spec.invocation.tools = Some(vec!["memory.memory_read".into()]);
+        let job = app
+            .submit(&format!("scheduled-{index}"), spec, &agent)
+            .await?;
+        let uid = job.uid().unwrap();
+        app.run(&job, agents, &mut workers, &[]).await?;
+        assert!(workers.is_empty());
+        {
+            let mut db = app.db.lock().await;
+            assert!(hosted::occupied(&db, &host)?);
+            assert_eq!(
+                artifacts::session(&db, &token, &request("events"))?["id"],
+                uid
+            );
+            let mut claim = request("claim");
+            claim["id"] = json!(uid);
+            let mut wrong = claim.clone();
+            wrong["process"] = json!("another");
+            assert!(artifacts::session(&db, &token, &wrong).is_err());
+            if index == 4 {
+                db.cancel(
+                    agent_operator::store::Session {
+                        agent: &app.root,
+                        run: "root",
+                    },
+                    &uid,
+                )?;
+                assert_eq!(
+                    hosted::reconcile(&mut db, &uid, false)?,
+                    Some(Phase::Done(Outcome::Cancelled))
+                );
+                assert!(!hosted::occupied(&db, &host)?);
+                assert_eq!(artifacts::session(&db, &token, &claim)?["cancel"], true);
+                assert_eq!(db.phase(&host)?, Phase::Running);
+                continue;
+            }
+            let item = artifacts::session(&db, &token, &claim)?;
+            assert_eq!(item["invocation"]["tools"], json!(["memory.memory_read"]));
+            assert_eq!(item["invocation"]["task"], "scheduled");
+            assert!(artifacts::session(&db, &token, &claim).is_err());
+            assert_eq!(db.phase(&uid)?, Phase::Running);
+            assert_eq!(db.phase(&host)?, Phase::Running);
+            if index == 3 {
+                db.observe(&host, Event::ConfirmedLoss)?;
+            } else {
+                if index == 2 {
+                    db.cancel(
+                        agent_operator::store::Session {
+                            agent: &app.root,
+                            run: "root",
+                        },
+                        &uid,
+                    )?;
+                    hosted::reconcile(&mut db, &uid, false)?;
+                    assert_eq!(
+                        artifacts::session(&db, &token, &request("events"))?["id"],
+                        uid
+                    );
+                    assert_eq!(artifacts::session(&db, &token, &claim)?["cancel"], true);
+                    assert!(hosted::occupied(&db, &host)?);
+                }
+                let mut result = request("result");
+                result["id"] = json!(uid);
+                result["success"] = json!(index == 0);
+                result["answer"] = json!("task answer");
+                artifacts::session(&db, &token, &result)?;
+                artifacts::session(&db, &token, &result)?;
+                result["answer"] = json!("changed");
+                assert!(artifacts::session(&db, &token, &result).is_err());
+            }
+        }
+        app.run(&job, agents, &mut workers, &[]).await?;
+        assert!(workers.is_empty());
+        let db = app.db.lock().await;
+        assert!(!hosted::occupied(&db, &host)?);
+        assert_eq!(
+            db.phase(&uid)?,
+            Phase::Done(
+                [
+                    Outcome::Succeeded,
+                    Outcome::Failed,
+                    Outcome::Cancelled,
+                    Outcome::Lost
+                ][index]
+            )
+        );
+        if index < 3 {
+            let mut replay = request("result");
+            replay["id"] = json!(uid);
+            replay["success"] = json!(index == 0);
+            replay["answer"] = json!("task answer");
+            artifacts::session(&db, &token, &replay)?;
+            assert_eq!(db.phase(&host)?, Phase::Running);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_schedule_ticks_queue_while_chat_stays_connected() -> Result<()> {
+    use axum::{extract::State, http::HeaderMap, Json};
+    use futures_util::StreamExt;
+    let (app, agent, host, token) = connected_chat().await?;
+    let agents = std::slice::from_ref(&agent);
+    let mut workers = reconcile::Workers::new();
+    let request = |op: &str| json!({"op":op,"agent":agent.id(),"run":host,"sandbox":"sandbox","process":"proc","schedules":true});
+    let subscribe = || {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        artifacts::endpoint(State(app.clone()), headers, Json(request("events")))
+    };
+    let tick = |name: &str, tool: &str| {
+        let mut s = AgentSchedule::new(
+            name,
+            serde_json::from_value(json!({
+                "owner":app.root,"creator":app.root,"cron":"* * * * *","timezone":"UTC",
+                "invocation":{"agentUid":agent.id(),"taskName":name,"task":name,"tools":[tool]}
+            }))
+            .unwrap(),
+        );
+        s.metadata.finalizers = Some(vec![FINAL.into()]);
+        let app = &app;
+        async move {
+            let s = app.schedules.create(&Default::default(), &s).await?;
+            let minute = 1800000000;
+            app.schedule(&s, agents, minute).await?;
+            let name = key("tick-", &format!("{}/{minute}", s.uid().unwrap()));
+            Ok::<_, anyhow::Error>(app.runs.get(&name).await?)
+        }
+    };
+    let mut next = subscribe().await.into_body().into_data_stream();
+    let mut ids = vec![];
+    let mut queued = None;
+    for (name, tool) in [
+        ("daily", "memory.memory_read"),
+        ("weekly", "memory.memory_append"),
+    ] {
+        let job = match queued.take() {
+            None => tick(name, tool).await?,
+            Some(job) => job,
+        };
+        let uid = job.uid().unwrap();
+        assert!(!ids.contains(&uid));
+        ids.push(uid.clone());
+        app.run(&job, agents, &mut workers, &[]).await?;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), next.next())
+            .await?
+            .unwrap()?;
+        assert_eq!(std::str::from_utf8(&frame)?.trim(), format!("data: {uid}"));
+        let mut claim = request("claim");
+        claim["id"] = json!(uid);
+        let got = artifacts::initial_response(&app, &token, &claim).await?;
+        assert_eq!(got["invocation"]["tools"], json!([tool]));
+        assert_eq!(got["invocation"]["taskName"], name);
+        assert_eq!(got["run"], host);
+        next = subscribe().await.into_body().into_data_stream();
+        if name == "daily" {
+            let second = tick("weekly", "memory.memory_append").await?;
+            app.run(&second, agents, &mut workers, &[]).await?;
+            let second = app.runs.get(&second.name_any()).await?;
+            assert_eq!(second.status.as_ref().unwrap().phase, "Queued");
+            let db = app.db.lock().await;
+            assert_eq!(queue::depth(&db, &agent.id())?, 1);
+            assert!(artifacts::session(&db, &token, &request("events"))?["id"].is_null());
+            let mut early = request("claim");
+            early["id"] = json!(second.uid());
+            assert!(artifacts::session(&db, &token, &early).is_err());
+            queued = Some(second);
+        }
+        {
+            let db = app.db.lock().await;
+            assert_eq!(db.phase(&host)?, Phase::Running);
+            assert_eq!(db.phase(&uid)?, Phase::Running);
+            assert!(hosted::occupied(&db, &host)?);
+        }
+        let mut result = request("result");
+        result["id"] = json!(uid);
+        result["success"] = json!(true);
+        artifacts::initial_response(&app, &token, &result).await?;
+        app.run(&job, agents, &mut workers, &[]).await?;
+        let db = app.db.lock().await;
+        assert_eq!(db.phase(&uid)?, Phase::Done(Outcome::Succeeded));
+        assert_eq!(db.phase(&host)?, Phase::Running);
+        assert!(!hosted::occupied(&db, &host)?);
+        assert!(workers.is_empty());
+    }
+    assert_eq!(queue::depth(&*app.db.lock().await, &agent.id())?, 0);
+    Ok(())
+}

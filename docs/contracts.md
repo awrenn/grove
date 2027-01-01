@@ -37,6 +37,22 @@ rejects reports from another process or a launch without this policy.
 
 Persistent workers subscribe with op events (SSE), claim the offered ID using op claim, and acknowledge submitted input with op accept. Bind the human thread when accepting a human delivery. Report op result for the same delivery with success and evidence. On-demand workers report evidence before exiting and use the process exit status. Avoid replay after an ambiguous claim. See the [controller](../agent-operator/controller/src) for the wire implementation.
 
+#### Scheduled invocations
+
+A persistent harness can opt in for its lifetime by sending `"schedules":true` on its authenticated `events` subscription. Grove can then assign one scheduled AgentRun at a time to the same agent and pinned revision. The harness must keep serving chat while that task executes.
+
+1. Claim the offered ID as usual. When the response contains `invocation`, start a fresh execution context using its task, instructions, tool selection and evidence requirements. Fall back to the agent instructions when omitted. Keep the original launch identifiers, including `run`, on runtime requests. The separate `id` identifies the scheduled AgentRun.
+2. Submit `result` with that ID, a boolean `success` and optional `answer` and `failure`. Skip the inbox acknowledgment. Identical results are safe to resend.
+3. A claim returning `cancel: true` requests interruption of that ID only. Report the outcome when execution ends. Ignore cancellation for a task that is no longer active.
+
+Grove can retry provisioning before claim. Losing the host after claim without a result marks the invocation Lost. A schedule has its own lifecycle and shares the agent's workspace and permissions.
+
+#### MCP invocation context
+
+For each scheduled MCP request, send `X-Grove-Run` with the invocation UID and optionally `X-Grove-Task` with the task name. For an explicit tool selection, send `X-Grove-Tools` as a JSON array of unqualified names for that server. An empty array selects none. Omission inherits the server catalog. Grove intersects the selection with the existing catalog for both listing and dispatch. These headers are harness-supplied context. Authorization remains bound to the agent's granted capabilities. Audit events retain the runtime identity and record the supplied `invocationUid` separately.
+
+### Tools transport
+
 Build every tools URL from `MCP_SCHEME` and `MCP_AUTHORITY`. For [direct MCP](direct-mcp.md), the operator supplies `https` and a run-specific supervisor Service on port 9443. Use normal TLS verification for inventory and tool calls.
 
 Use GET /inventory and POST /mcp/GROUP at the supplied origin. Only declared executables can use the corresponding OpenShell profiles. Grove supplies `GROVE_SERVICE_PORTS` as a JSON map of required agent listeners, for example `{"app":4500,"dashboard":8080}`. The variable is absent when there are no endpoints. Bind each server to its assigned loopback port. The `app` entry also sets `GROVE_SERVICE_PORT` for the main application. Companions require that private WebSocket endpoint even when clients cannot select it. See [service routing](wake-gateway.md#agent-hosted-endpoints).

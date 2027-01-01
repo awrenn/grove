@@ -2,6 +2,8 @@
 
 The Grove gateway listens on TCP 9443 with server-authenticated TLS. The signed token selects one immutable Agent UID and one service. Clients cannot override the destination. A valid connection wakes an OnDemand agent and holds the whole agent, including its companions, until the connection closes. An idle desktop connection can keep the agent running indefinitely.
 
+A [schedule-aware harness](contracts.md#scheduled-invocations) can execute a scheduled task while a user stays connected. Grove defers idle retirement during that task. Further ticks follow the agent queue. When the active harness lacks support or has a different pinned revision, the normal queue and capacity rules apply.
+
 ## Network clients
 
 Network access is disabled by default. Add these settings to the gateway deployment below. Supply a Kubernetes TLS Secret for the client-facing hostname and choose the permitted ingress peers. This example allows a same-namespace TCP ingress pod.

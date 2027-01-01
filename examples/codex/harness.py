@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -79,7 +80,7 @@ def runtime(op, launch=None, **fields):
 def listen(launch, pending, signal):
     try:
         while True:
-            delivery = runtime("events", launch)
+            delivery = runtime("events", launch, schedules=True)
             item = runtime("claim", launch, id=delivery)
             if item["id"] != delivery or any(
                 item[k] != launch[k] for k in ("run", "agent", "process", "sandbox")
@@ -102,6 +103,35 @@ def message_text(item):
     return "New messages are waiting. Inspect your unread inbox."
 
 
+def verify_task(spec, calls):
+    spec = spec or {}
+    required = spec.get("requiredCalls") or []
+    if spec.get("requiredDiagnostics") or any(":" in name for name in required):
+        raise ValueError("Unsupported evidence requirement")
+    completed = {c["server"] + "." + c["tool"] for c in calls if c["status"] == "completed"}
+    if any(completed.isdisjoint(name.split("|")) for name in required):
+        raise RuntimeError("Required tool call missing")
+
+
+def task_config(run, tools, task):
+    # Context hints only. Capabilities remain fixed for this sandbox.
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    with (home / "config.toml").open("rb") as f:
+        groups = tomllib.load(f).get("mcp_servers", {})
+    config = {}
+    for group in groups:
+        key = f"mcp_servers.{group}"
+        headers = {"X-Grove-Run": run}
+        if task:
+            headers["X-Grove-Task"] = task
+        if tools is not None:
+            names = [k.split(".", 1)[1] for k in tools if k.startswith(group + ".")]
+            headers["X-Grove-Tools"] = json.dumps(names, separators=(",", ":"))
+            config[key + ".enabled_tools"] = names
+        config[key + ".http_headers"] = headers
+    return config
+
+
 class Session:
     def __init__(self, ws, launch):
         self.ws = ws
@@ -109,6 +139,7 @@ class Session:
         self.seq = 0
         self.events = deque()
         self.active = {}
+        self.scheduled = {}
         self.busy_threads = set()
         self.request(
             "initialize",
@@ -148,6 +179,60 @@ class Session:
                     raise RuntimeError(method + " failed")
                 return msg["result"]
             self.events.append(msg)
+
+    def delivery(self, item):
+        if item.get("cancel"):
+            for thread, task in self.scheduled.items():
+                if task["id"] == item["id"]:
+                    try:
+                        self.request("turn/interrupt", threadId=thread, turnId=self.active[thread][0])
+                    except RuntimeError:
+                        # The completion event may already be queued.
+                        pass
+                    break
+            return
+        if "invocation" not in item:
+            self.submit(item, message_text(item))
+            return
+        thread = None
+        inv = item["invocation"]
+        try:
+            # Always use a fresh thread. A loaded thread retains its original MCP config.
+            thread = self.request(
+                "thread/start", cwd=os.getcwd(), ephemeral=True, approvalPolicy="never",
+                developerInstructions=inv.get("instructions", self.launch["instructions"]),
+                model=self.launch.get("model") or "primary",
+                config=task_config(item["id"], inv.get("tools"), inv.get("taskName")),
+            )["thread"]["id"]
+            if thread in self.active:
+                raise ValueError("Thread already active")
+            prompt = inv["task"]
+            turn = self.request("turn/start", threadId=thread, input=[dict(type="text", text=prompt)])
+            self.active[thread] = turn["turn"]["id"], []
+            self.scheduled[thread] = dict(id=item["id"], calls=[], answer="",
+                                          requirements=inv.get("requirements"))
+        except (ValueError, RuntimeError, KeyError, OSError) as exc:
+            if thread and thread not in self.active:
+                self.release_schedule(thread)
+            runtime("result", self.launch, id=item["id"], success=False, failure=type(exc).__name__)
+
+    def release_schedule(self, thread):
+        try:
+            self.request("thread/unsubscribe", threadId=thread)
+        except RuntimeError:
+            pass  # The app server may have already closed this thread.
+
+    def finish_schedule(self, thread, ok):
+        task = self.scheduled.pop(thread)
+        self.release_schedule(thread)
+        failure = None if ok else "IncompleteTurn"
+        if ok:
+            try:
+                verify_task(task["requirements"], task["calls"])
+            except Exception as exc:
+                failure = type(exc).__name__
+        runtime("result", self.launch, id=task["id"], success=failure is None,
+                answer=task["answer"], failure=failure)
 
     def submit(self, item, prompt):
         thread = item.get("thread")
@@ -206,16 +291,27 @@ class Session:
         if thread not in self.active:
             return
         tid, items = self.active[thread]
+        task = self.scheduled.get(thread)
+        if task and event.get("method") == "thread/closed":
+            del self.active[thread]
+            self.finish_schedule(thread, False)
+            return
         if event.get("method") == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item["type"] == "agentMessage":
-                self.answer = item["text"]
+                if task:
+                    task["answer"] = item["text"]
+                else:
+                    self.answer = item["text"]
             elif item["type"] == "mcpToolCall":
-                calls.append(tool_receipt(item))
+                (task["calls"] if task else calls).append(tool_receipt(item))
         if event.get("method") != "turn/completed" or params["turn"]["id"] != tid:
             return
         del self.active[thread]
         ok = params["turn"]["status"] == "completed"
+        if task:
+            self.finish_schedule(thread, ok)
+            return
         for item in items:
             if "id" in item:
                 runtime(
@@ -253,7 +349,7 @@ class Session:
                     item = pending.get()
                     if isinstance(item, Exception):
                         raise item
-                    self.submit(item, message_text(item))
+                    self.delivery(item)
                     continue
             elif not self.active:
                 break
@@ -455,10 +551,6 @@ def run(launch):
     answer = ""
     failure = None
     try:
-        spec = launch.get("requirements") or {}
-        required = spec.get("requiredCalls") or []
-        if spec.get("requiredDiagnostics") or any(":" in name for name in required):
-            raise ValueError("Unsupported evidence requirement")
         inference = launch.get("inference") or {}
         launch["model"] = inference.get("model") or launch.get("model")
         url = inference.get("baseUrl")
@@ -474,11 +566,7 @@ def run(launch):
         answer = execute(
             app_command(shell=True), launch, launch.get("task") or "", calls
         )
-        completed = {
-            c["server"] + "." + c["tool"] for c in calls if c["status"] == "completed"
-        }
-        if any(completed.isdisjoint(name.split("|")) for name in required):
-            raise RuntimeError("Required tool call missing")
+        verify_task(launch.get("requirements"), calls)
     except Exception as error:
         if launch["persistent"]:
             raise

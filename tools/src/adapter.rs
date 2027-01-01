@@ -109,14 +109,18 @@ impl Adapter {
         group: &str,
         name: &str,
         args: Value,
+        run: Option<uuid::Uuid>,
     ) -> Result<Value> {
         let mut guard = slot.lock().await;
         // Drop the stream on timeout/cancellation so no later caller can receive this reply.
         let mut adapter = guard.take().context("Adapter stopped")?;
         let id = uuid::Uuid::new_v4().to_string();
         let result = timeout(Duration::from_secs(90), async {
-            let mut frame =
-                serde_json::to_vec(&json!({"id":id,"group":group,"name":name,"arguments":args}))?;
+            let mut request = json!({"id":id,"group":group,"name":name,"arguments":args});
+            if let Some(run) = run {
+                request["invocationUid"] = json!(run.to_string());
+            }
+            let mut frame = serde_json::to_vec(&request)?;
             frame.push(b'\n');
             adapter.input.write_all(&frame).await?;
             let response = adapter.read().await?;
@@ -164,14 +168,17 @@ for line in sys.stdin:
             ("memory", "memory_read"),
         ] {
             assert_eq!(
-                execute(&state, group, tool, json!({}))
+                execute(&state, group, tool, json!({}), Scope::default())
                     .await
                     .unwrap_err()
                     .to_string(),
                 "Tool unavailable"
             );
         }
-        assert_eq!(execute(&state, "site", "ping", json!({})).await?, "pong");
+        assert_eq!(
+            execute(&state, "site", "ping", json!({}), Scope::default()).await?,
+            "pong"
+        );
         Ok(())
     }
 
@@ -225,22 +232,66 @@ for line in sys.stdin:
             "memory",
             "memory_append",
             json!({"path":"task","text":"test"}),
+            Scope::default(),
         )
         .await?;
         assert_eq!(
-            execute(&state, "memory", "memory_read", json!({"path":"task"})).await?["text"],
+            execute(
+                &state,
+                "memory",
+                "memory_read",
+                json!({"path":"task"}),
+                Scope::default()
+            )
+            .await?["text"],
+            "test"
+        );
+        let schedule = || Scope {
+            task: Some("briefing".into()),
+            run: Some(uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        execute(
+            &state,
+            "memory",
+            "memory_append",
+            json!({"path":"task","text":"separate"}),
+            schedule(),
+        )
+        .await?;
+        assert_eq!(
+            execute(
+                &state,
+                "memory",
+                "memory_read",
+                json!({"path":"task"}),
+                schedule()
+            )
+            .await?["text"],
+            "separate"
+        );
+        assert_eq!(
+            execute(
+                &state,
+                "memory",
+                "memory_read",
+                json!({"path":"task"}),
+                Scope::default()
+            )
+            .await?["text"],
             "test"
         );
         assert!(execute(
             &state,
             "memory",
             "memory_write",
-            json!({"path":"task","text":"overwritten"})
+            json!({"path":"task","text":"overwritten"}),
+            Scope::default()
         )
         .await
         .is_err());
         assert_eq!(
-            execute(&state, "site", "ping", json!({})).await?["ok"],
+            execute(&state, "site", "ping", json!({}), Scope::default()).await?["ok"],
             true
         );
         Ok(())
@@ -283,7 +334,7 @@ for line in sys.stdin:
         assert!(!state.catalog.contains_key("agents.get_self"));
         for expected in ["Adapter response mismatch", "Adapter stopped"] {
             assert_eq!(
-                execute(&state, "site", "ping", json!({}))
+                execute(&state, "site", "ping", json!({}), Scope::default())
                     .await
                     .unwrap_err()
                     .to_string(),

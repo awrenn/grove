@@ -28,6 +28,7 @@ pub struct Audit {
     identity: Arc<Value>,
 }
 pub struct Call {
+    invocation: Option<Uuid>,
     id: Uuid,
     start: Instant,
 }
@@ -195,6 +196,9 @@ impl Audit {
     }
 
     async fn record(&self, id: Uuid, mut event: Value) -> Result<()> {
+        if event["invocationUid"].is_null() {
+            event.as_object_mut().unwrap().remove("invocationUid");
+        }
         event["identity"] = (*self.identity).clone();
         event["id"] = json!(id.to_string());
         event["at"] = json!(chrono::Utc::now().to_rfc3339());
@@ -206,7 +210,17 @@ impl Audit {
         }
         result
     }
+    #[cfg(test)]
     pub async fn start(&self, server: &str, tool: &str, args: &Value) -> Result<Call> {
+        self.start_scoped(server, tool, args, None).await
+    }
+    pub async fn start_scoped(
+        &self,
+        server: &str,
+        tool: &str,
+        args: &Value,
+        invocation: Option<Uuid>,
+    ) -> Result<Call> {
         let id = Uuid::new_v4();
         let size = serde_json::to_vec(args)?.len();
         let mut arguments = if size <= 16_384 {
@@ -223,10 +237,11 @@ impl Audit {
         let tool = tool.chars().take(128).collect::<String>();
         self.record(
             id,
-            json!({"status":"started","server":server,"tool":tool,"arguments":arguments}),
+            json!({"status":"started","invocationUid":invocation.map(|v|v.to_string()),"server":server,"tool":tool,"arguments":arguments}),
         )
         .await?;
         Ok(Call {
+            invocation,
             id,
             start: Instant::now(),
         })
@@ -234,7 +249,7 @@ impl Audit {
     pub async fn finish(&self, call: Call, outcome: &str) -> Result<()> {
         self.record(
             call.id,
-            json!({"status":if outcome=="ok" {"completed"} else {"failed"},
+            json!({"invocationUid":call.invocation.map(|v|v.to_string()),"status":if outcome=="ok" {"completed"} else {"failed"},
             "outcome":outcome,"durationUs":call.start.elapsed().as_micros() as u64}),
         )
         .await

@@ -23,6 +23,17 @@ pub fn admit(
     limit: Option<u32>,
     enabled: bool,
 ) -> Result<Decision> {
+    admit_slot(store, agent, run, limit, enabled, false)
+}
+
+pub fn admit_slot(
+    store: &Store,
+    agent: &str,
+    run: &str,
+    limit: Option<u32>,
+    enabled: bool,
+    shared: bool,
+) -> Result<Decision> {
     let c = store.connection();
     if c.prepare("SELECT 1 FROM queue_rejections WHERE run=?")?
         .exists([run])?
@@ -47,7 +58,7 @@ pub fn admit(
     let decision = decide(
         depth,
         limit,
-        !enabled || db::busy(store, agent)?,
+        !enabled || (!shared && db::busy(store, agent)?),
         owner.is_some(),
         head,
     );

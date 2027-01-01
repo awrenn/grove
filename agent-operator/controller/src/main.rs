@@ -12,6 +12,7 @@ mod events;
 mod feedback;
 #[path = "../../src/fleet_view.rs"]
 mod fleet_view;
+mod hosted;
 mod human;
 mod identity;
 mod leases;

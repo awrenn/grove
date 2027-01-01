@@ -144,7 +144,7 @@ pub fn inbox(
             db::notified(db, agent, high, now())?;
             tx.commit()?;
             db.record(Activity::Delivery(None, "running"));
-            CHANGES.send_replace(());
+            notify(run);
             return inbox(db, agent, run, current, true);
         }
     }
@@ -161,9 +161,48 @@ use axum::{
     },
     Json,
 };
-use std::sync::LazyLock;
-static CHANGES: LazyLock<tokio::sync::watch::Sender<()>> =
-    LazyLock::new(|| tokio::sync::watch::channel(()).0);
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
+use tokio::sync::watch;
+
+// One wake source per connected runtime. Subscribe before reading its durable queue.
+static CHANGES: LazyLock<Mutex<HashMap<String, watch::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct Subscription(String, watch::Receiver<()>);
+impl Subscription {
+    fn open(run: &str) -> Self {
+        let mut sources = CHANGES.lock().unwrap();
+        Self(
+            run.into(),
+            sources
+                .entry(run.into())
+                .or_insert_with(|| watch::channel(()).0)
+                .subscribe(),
+        )
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut sources = CHANGES.lock().unwrap();
+        if sources
+            .get(&self.0)
+            .is_some_and(|tx| tx.receiver_count() == 1)
+        {
+            sources.remove(&self.0);
+        } else {
+            // Drop the receiver under the same lock as the count check.
+            self.1 = watch::channel(()).1;
+        }
+    }
+}
+pub(crate) fn notify(run: &str) {
+    if let Some(tx) = CHANGES.lock().unwrap().get(run) {
+        tx.send_replace(());
+    }
+}
 
 pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
     ensure!(
@@ -233,6 +272,11 @@ pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
         claimed && b["agent"] == agent && b["sandbox"] == sandbox && b["process"] == process,
         "foreign instance"
     );
+    if launch["persistent"] == true {
+        if let Some(reply) = crate::hosted::request(db, run, b)? {
+            return Ok(reply);
+        }
+    }
     let tx = conn.unchecked_transaction()?;
     let mut receipts = 0;
     let persistent = launch["persistent"] == true;
@@ -315,8 +359,12 @@ pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
             json!({})
         }
         "events" if persistent => {
+            if b["schedules"] == true {
+                readiness_changed |=
+                    tx.execute("INSERT OR IGNORE INTO resident_schedules VALUES(?)", [run])? == 1;
+            }
             let next=tx.query_row("SELECT d.id FROM deliveries d LEFT JOIN handoffs h ON h.id=d.id WHERE d.run=? AND sandbox=? AND process=? AND phase='running' AND h.id IS NULL ORDER BY started LIMIT 1",params![run,sandbox,process],|r|r.get::<_,String>(0)).optional()?;
-            json!({"id":next})
+            json!({"id":crate::hosted::next(&tx,run)?.or(next)})
         }
         "accept" if !persistent => {
             let message = launch["wake"]["message"].as_i64().context("no wake")?;
@@ -476,7 +524,8 @@ pub async fn endpoint(
         return crate::sts::endpoint(&app, crate::sts::Member::Agent, &token, body).await;
     }
     // Subscribe before reading SQLite to close the commit/subscribe race.
-    let rx = CHANGES.subscribe();
+    let rx = (body["op"] == "events")
+        .then(|| Subscription::open(body["run"].as_str().unwrap_or_default()));
     let Ok(mut initial) = initial_response(&app, &token, &body).await else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -493,9 +542,9 @@ pub async fn endpoint(
         )
             .into_response();
     }
-    if body["op"] != "events" {
+    let Some(rx) = rx else {
         return Json(initial).into_response();
-    }
+    };
     let stream = futures_util::stream::unfold(
         (rx, Some(initial), app, body, token),
         |(mut rx, mut first, app, b, t)| async move {
@@ -503,7 +552,7 @@ pub async fn endpoint(
                 let v = if let Some(v) = first.take() {
                     v
                 } else {
-                    rx.changed().await.ok()?;
+                    rx.1.changed().await.ok()?;
                     session(&*app.db.lock().await, &t, &b).ok()?
                 };
                 if let Some(id) = v["id"].as_str() {

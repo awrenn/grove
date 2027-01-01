@@ -253,12 +253,20 @@ impl Memory {
         history::recover(&self.root, &self.archive)
     }
     pub fn call(&self, n: &str, a: &V) -> Result<V> {
+        self.call_scoped(n, a, None)
+    }
+    pub fn call_scoped(&self, n: &str, a: &V, task: Option<&str>) -> Result<V> {
         let lock = dir(&self.root)?;
         lock.lock()?;
-        self.document(n, a)
+        let task = task.unwrap_or(&self.task);
+        if !task.is_empty() && task != self.task {
+            ensure!(matches("^[a-z0-9][a-z0-9_-]{0,63}$", task), "Invalid task");
+            parent(&self.root, &format!("tasks/{task}/x"), true)?;
+        }
+        self.document(n, a, task)
     }
-    fn document(&self, n: &str, a: &V) -> Result<V> {
-        let (root, history, task) = (&self.root, &self.archive, &self.task);
+    fn document(&self, n: &str, a: &V, task: &str) -> Result<V> {
+        let (root, history) = (&self.root, &self.archive);
         let active = format!("tasks/{task}/MEMORY.md");
         if matches!(n, "memory_list" | "memory_search") {
             let (count, skip) = (i(&a["limit"]), i(&a["offset"]));

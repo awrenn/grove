@@ -1,0 +1,179 @@
+"""Offline integration with the image's Codex binary and two WebSocket clients."""
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import harness
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_error(405)
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/mcp":
+            self.mcp(req)
+        else:
+            self.respond(req)
+
+    def mcp(self, req):
+        if "id" not in req:
+            self.send_response(202)
+            self.end_headers()
+            return
+        if req["method"] == "initialize":
+            result = dict(protocolVersion=req["params"]["protocolVersion"],
+                          capabilities={"tools": {}}, serverInfo=dict(name="tools", version="1"))
+        elif req["method"] == "tools/list":
+            # Offer both tools to every thread to independently test Codex's selection.
+            result = dict(tools=[dict(
+                name=name, description=name, inputSchema=dict(type="object", properties={}),
+                annotations=dict(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+            ) for name in ("alpha", "beta")])
+        elif req["method"] == "tools/call":
+            self.server.calls.append((
+                self.headers.get("X-Grove-Run"), self.headers.get("X-Grove-Task"),
+                json.loads(self.headers.get("X-Grove-Tools", "null")), req["params"]["name"],
+            ))
+            result = dict(content=[dict(type="text", text="done")])
+        else:
+            result = {}
+        data = json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def respond(self, req):
+        last = req["input"][-1]
+        if last["type"] == "message":
+            label = next(k for k in ("CHAT", "AGAIN", "DAILY", "WEEKLY") if k in json.dumps(last))
+            self.server.catalogs[label] = sorted(
+                f["name"] for t in req["tools"] for f in t.get("tools", [])
+                if f["name"] in ("alpha", "beta")
+            )
+            if label == "CHAT":
+                self.server.started.set()
+                if not self.server.release.wait(45):
+                    self.server.expired.set()
+            if label in ("DAILY", "WEEKLY"):
+                return self.stream(dict(type="function_call", namespace="mcp__shared",
+                                        name={"DAILY": "alpha", "WEEKLY": "beta"}[label],
+                                        arguments="{}", call_id=label, id="fc_" + label))
+        else:
+            label = last["call_id"]
+        self.stream(dict(type="message", role="assistant", id="msg_" + label,
+                         content=[dict(type="output_text", text="answer " + label)]))
+
+    def stream(self, item):
+        rid = "resp_" + uuid4().hex
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in (
+            dict(type="response.created", response=dict(id=rid)),
+            dict(type="response.output_item.done", item=item),
+            dict(type="response.completed", response=dict(id=rid, status="completed", output=[])),
+        ):
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+
+def drain(session):
+    while session.active:
+        session.handle(session.events.popleft() if session.events else session.receive(), [])
+
+
+@unittest.skipUnless(Path("/opt/grove/codex").is_file(), "run in the Codex image")
+class ScheduledThreads(unittest.TestCase):
+    def test_chat_stays_active_across_two_fresh_scheduled_threads(self):
+        import websocket
+
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, HOME=home, CODEX_HOME=home))
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
+        server.catalogs, server.calls = {}, []
+        server.started, server.release, server.expired = (threading.Event() for _ in range(3))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        Path(home, "config.toml").write_text(f"""
+model = "fixture"
+model_provider = "offline"
+[model_providers.offline]
+name = "Offline"
+base_url = "{url}/v1"
+wire_api = "responses"
+[mcp_servers.shared]
+url = "{url}/mcp"
+required = true
+default_tools_approval_mode = "approve"
+""")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            address = f"ws://127.0.0.1:{sock.getsockname()[1]}"
+        cmd = harness.app_command(shell=True)
+        cmd[cmd.index("stdio://")] = address
+        proc = self.enterContext(subprocess.Popen(cmd, cwd=home))
+        self.addCleanup(proc.kill)
+        self.addCleanup(server.release.set)
+        launch = dict(persistent=True, model="fixture", instructions="base")
+
+        def connect():
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    ws = websocket.create_connection(address, suppress_origin=True, timeout=15)
+                    break
+                except ConnectionRefusedError:
+                    if proc.poll() is not None or time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.05)
+            self.addCleanup(ws.close)
+            return harness.Session(ws, launch)
+
+        chat, worker = connect(), connect()
+        chat.submit({"source": "human"}, "CHAT")
+        original, = chat.active
+        self.assertTrue(server.started.wait(15))
+        threads = {original}
+        expected_calls = []
+        with patch.object(harness, "runtime") as report:
+            for label, name in (("DAILY", "alpha"), ("WEEKLY", "beta")):
+                uid = str(uuid4())
+                tools = ["shared." + name]
+                worker.delivery(dict(id=uid, invocation=dict(
+                    task=label, taskName=label.lower(), tools=tools,
+                    requirements=dict(requiredCalls=tools))))
+                thread, = worker.scheduled
+                self.assertNotIn(thread, threads)
+                threads.add(thread)
+                drain(worker)
+                report.assert_called_once_with("result", launch, id=uid, success=True,
+                                               failure=None, answer="answer " + label)
+                report.reset_mock()
+                self.assertEqual(server.catalogs[label], [name])
+                expected_calls.append((uid, label.lower(), [name], name))
+                self.assertEqual(server.calls, expected_calls)
+                self.assertFalse(server.expired.is_set())
+        server.release.set()
+        drain(chat)
+        self.assertEqual(chat.answer, "answer CHAT")
+        chat.submit({"thread": original}, "AGAIN")
+        drain(chat)
+        self.assertEqual(chat.answer, "answer AGAIN")
+        for label in ("CHAT", "AGAIN"):
+            self.assertEqual(server.catalogs[label], ["alpha", "beta"])

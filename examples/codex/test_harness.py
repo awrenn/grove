@@ -10,6 +10,48 @@ import harness
 
 
 class HarnessTest(unittest.TestCase):
+    def test_schedules_start_fresh_and_keep_chat_separate(self):
+        from tempfile import TemporaryDirectory
+        import harness as harness
+        with TemporaryDirectory() as home, patch.dict(os.environ, CODEX_HOME=home), patch.object(
+            harness.Session, "request"
+        ) as request, patch.object(harness.Session, "send"), patch.object(harness, "runtime") as report:
+            Path(home, "config.toml").write_text("[mcp_servers.memory]\n[mcp_servers.other]\n")
+            session = harness.Session(None, dict(persistent=True, instructions="chat"))
+            session.active["chat"] = ("live", [])
+            calls = []
+            tool = dict(type="mcpToolCall", server="memory", tool="memory_read", status="completed")
+            for thread in ("first", "second"):
+                request.reset_mock()
+                request.side_effect = [dict(thread=dict(id=thread)), dict(turn=dict(id="turn")), {}, {}]
+                inv = dict(taskName="daily", task="inspect", instructions="task",
+                           tools=["memory.memory_read"], requirements=dict(requiredCalls=["memory.memory_read"]))
+                session.delivery(dict(id=thread, thread="chat", invocation=inv))
+                start = request.call_args_list[0]
+                self.assertEqual(start.args, ("thread/start",))
+                self.assertTrue(start.kwargs["ephemeral"])
+                self.assertEqual(start.kwargs["developerInstructions"], "task")
+                cfg = start.kwargs["config"]
+                self.assertEqual(cfg["mcp_servers.memory.http_headers"]["X-Grove-Run"], thread)
+                self.assertEqual(cfg["mcp_servers.memory.enabled_tools"], ["memory_read"])
+                self.assertEqual(cfg["mcp_servers.other.enabled_tools"], [])
+                session.handle(dict(method="item/completed",
+                                    params=dict(threadId="chat", turnId="live", item=tool)), calls)
+                if thread == "first":
+                    session.delivery(dict(id=thread, cancel=True))
+                    request.assert_called_with("turn/interrupt", threadId=thread, turnId="turn")
+                else:
+                    session.handle(dict(method="item/completed",
+                                        params=dict(threadId=thread, turnId="turn", item=tool)), calls)
+                session.handle(dict(method="turn/completed", params=dict(
+                    threadId=thread, turn=dict(id="turn", status="completed"))), calls)
+                request.assert_called_with("thread/unsubscribe", threadId=thread)
+                self.assertEqual(report.call_args.kwargs["success"], thread == "second")
+                self.assertEqual(report.call_args.kwargs["id"], thread)
+                self.assertEqual(list(session.active), ["chat"])
+                self.assertFalse(session.scheduled)
+            self.assertEqual(len(calls), 2)
+
     def test_sleep_tracks_concurrent_external_threads(self):
         launch = dict(persistent=True, sleepPolicy="Inactive")
         with patch.object(harness.Session, "request"), patch.object(

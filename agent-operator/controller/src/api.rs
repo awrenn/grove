@@ -524,6 +524,12 @@ pub(crate) async fn dispatch(app: &App, token: &str, b: Value) -> Result<Value> 
             }
             "cancel_run" => {
                 db.cancel(who, target)?;
+                let agent: String = db.connection().query_row(
+                    "SELECT agent FROM runs WHERE uid=?",
+                    [target],
+                    |r| r.get(0),
+                )?;
+                let _ = crate::watch::AGENT_CHANGES.send(agent);
             }
             "list_runs" => {
                 ensure!(root, "root only");

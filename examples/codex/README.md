@@ -2,6 +2,10 @@
 
 This optional agent image runs one Codex app-server per Grove sandbox. It supports one-shot tasks and persistent inbox deliveries. It uses the [Grove workload protocol](../../docs/contracts.md) and discovers the paired tools through MCP. No multiplayer plugin is required.
 
+## Scheduled threads
+
+Every schedule tick starts a fresh ephemeral Codex thread. When a compatible chat runtime is awake, the same app server runs the task alongside chat. Each thread gets its own MCP selection, prompt, tool evidence and result. Cancellation targets the scheduled turn, and the harness unsubscribes after completion. Threads share the agent home and memory. Save anything needed for the next tick in memory.
+
 ## Try it
 
 From the repository root, build for your worker architecture and run the offline adapter tests.
@@ -10,6 +14,15 @@ From the repository root, build for your worker architecture and run the offline
 docker build -f examples/codex/Containerfile -t registry.example.org/grove/codex:0.1.0 examples/codex
 docker run --rm --network none -v "$PWD/examples/codex:/tests:ro" -w /tests \
   --entrypoint python registry.example.org/grove/codex:0.1.0 -B -m unittest -v
+```
+
+The image test in `test_scheduled_threads.py` holds one chat turn open while two scheduled threads call different tools. It uses the packaged Codex app server with local Responses and MCP fixtures. The test skips outside the image when `/opt/grove/codex` is absent.
+
+Run the matching queue and MCP dispatch tests from the repository root.
+
+```sh
+cargo test --locked --manifest-path agent-operator/controller/Cargo.toml overlapping_schedule_ticks
+cargo test --locked --manifest-path tools/Cargo.toml shared_mcp_server_keeps_scheduled_catalogs
 ```
 
 Replace the registry with yours and publish the image. Copy [values.yaml](values.yaml) to codex.yaml. Set the image, default model and Responses API base URL. Match the host, port and path in the OpenShell network policy to your endpoint. The example uses an internal service without an API key. For a key-backed endpoint, configure an [OpenShell provider](../../docs/contracts.md#inference) and remove the example's unauthenticated network rule. The harness sets Codex's `env_key` to the variable name after checking the placeholder. Set `spec.runtime.inference.model` on an Agent to override the deployment model.

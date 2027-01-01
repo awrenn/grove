@@ -174,8 +174,57 @@ async fn extension(path: &str, name: &str, args: Value) -> Result<Value> {
     );
     Ok(serde_json::from_slice(&output.stdout)?)
 }
-async fn execute(s: &Arc<Tools>, group: &str, name: &str, args: Value) -> Result<Value> {
+// Per-request context narrows the resident catalog. It never grants permissions.
+#[derive(Default)]
+struct Scope {
+    run: Option<uuid::Uuid>,
+    task: Option<String>,
+    tools: Option<BTreeSet<String>>,
+}
+impl Scope {
+    fn parse(h: &HeaderMap) -> Result<Self> {
+        let run = h
+            .get("x-grove-run")
+            .map(|v| uuid::Uuid::parse_str(v.to_str().unwrap_or("")))
+            .transpose()?;
+        let task = h
+            .get("x-grove-task")
+            .map(|v| v.to_str().map(str::to_owned))
+            .transpose()?;
+        let tools = h
+            .get("x-grove-tools")
+            .map(|v| serde_json::from_slice(v.as_bytes()))
+            .transpose()?;
+        ensure!(
+            run.is_some() || (tools.is_none() && task.is_none()),
+            "Missing invocation"
+        );
+        if let Some(t) = &task {
+            ensure!(
+                !t.is_empty()
+                    && t.len() <= 63
+                    && !t.starts_with('-')
+                    && !t.ends_with('-')
+                    && t.bytes()
+                        .all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == b'-'),
+                "Invalid task"
+            );
+        }
+        Ok(Self { run, task, tools })
+    }
+    fn includes(&self, name: &str) -> bool {
+        self.tools.as_ref().is_none_or(|names| names.contains(name))
+    }
+}
+async fn execute(
+    s: &Arc<Tools>,
+    group: &str,
+    name: &str,
+    args: Value,
+    scope: Scope,
+) -> Result<Value> {
     ensure!(!group.contains('.') && !name.contains('.'), "Invalid tool");
+    ensure!(scope.includes(name), "Tool unavailable");
     let key = format!("{group}.{name}");
     let item = s.catalog.get(&key).context("Tool unavailable")?;
     ensure!(authorized(&key, item, &s.permissions), "Permission denied");
@@ -185,7 +234,14 @@ async fn execute(s: &Arc<Tools>, group: &str, name: &str, args: Value) -> Result
         let state = s.clone();
         let (group, name) = (group.to_owned(), name.to_owned());
         return tokio::spawn(async move {
-            adapter::Adapter::call(state.adapter.as_ref().unwrap(), &group, &name, args).await
+            adapter::Adapter::call(
+                state.adapter.as_ref().unwrap(),
+                &group,
+                &name,
+                args,
+                scope.run,
+            )
+            .await
         })
         .await?;
     }
@@ -201,7 +257,7 @@ async fn execute(s: &Arc<Tools>, group: &str, name: &str, args: Value) -> Result
                     .as_ref()
                     .context("No memory")?
                     .blocking_lock()
-                    .call(&name, &args)
+                    .call_scoped(&name, &args, scope.task.as_deref())
             })
             .await?
         }
@@ -230,6 +286,9 @@ async fn rpc(
     {
         return StatusCode::ACCEPTED.into_response();
     }
+    let Ok(scope) = Scope::parse(&h) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let mut reply = json!({"jsonrpc":"2.0","id":req["id"]});
     let params = &req["params"];
     let method = req["method"].as_str().unwrap_or("");
@@ -240,7 +299,7 @@ async fn rpc(
         }
         "ping" => json!({}),
         "tools/list" => {
-            json!({"tools":s.catalog.iter().filter(|(k,_)|k.split_once('.').unwrap().0==group).map(|(_,v)|&v["schema"]).collect::<Vec<_>>()})
+            json!({"tools":s.catalog.iter().filter(|(k,_)|k.split_once('.').is_some_and(|(g,n)|g==group && scope.includes(n))).map(|(_,v)|&v["schema"]).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
@@ -248,7 +307,7 @@ async fn rpc(
             let known = s.catalog.contains_key(&format!("{group}.{name}"));
             let mut timer = s.metrics.start(if known { name } else { "unknown" });
             let call = if let Some(log) = &log {
-                match log.start(&group, name, &args).await {
+                match log.start_scoped(&group, name, &args, scope.run).await {
                     Ok(call) => Some((log, call)),
                     Err(_) => {
                         eprintln!("tool audit unavailable before dispatch");
@@ -258,7 +317,7 @@ async fn rpc(
             } else {
                 None
             };
-            let data=execute(&s,&group,name,args).await.unwrap_or_else(|e|{
+            let data=execute(&s,&group,name,args,scope).await.unwrap_or_else(|e|{
                 if let Some(memory::Problem(code,message))=e.downcast_ref::<memory::Problem>(){
                     return json!({"ok":false,"diagnostic":code,"message":message});
                 }
@@ -549,6 +608,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_mcp_server_keeps_scheduled_catalogs_and_chat_independent() -> Result<()> {
+        use tower::ServiceExt;
+        let root = tempfile::tempdir()?;
+        let archive = tempfile::tempdir()?;
+        let permissions =
+            json!({"actions":[],"tools":["memory.memory_append","memory.memory_read"]});
+        let mut catalog: BTreeMap<String, Value> =
+            serde_json::from_str(include_str!("catalog.json"))?;
+        catalog.retain(|k, v| authorized(k, v, &permissions));
+        let router = app(
+            Tools {
+                authority: "test:12345".into(),
+                catalog,
+                permissions,
+                extensions: BTreeMap::new(),
+                memory: Some(Mutex::new(memory::Memory {
+                    root: root.path().into(),
+                    archive: archive.path().into(),
+                    task: "chat".into(),
+                })),
+                adapter: None,
+                metrics: Default::default(),
+            },
+            None,
+        );
+        let request = |scope: Option<(uuid::Uuid, &str)>, params: Value| {
+            let mut req = Request::post("/mcp/memory")
+                .header("Content-Type", "application/json")
+                .header("Host", "test:12345");
+            if let Some((id, tool)) = scope {
+                req = req
+                    .header("X-Grove-Run", id.to_string())
+                    .header("X-Grove-Tools", json!([tool]).to_string());
+            }
+            let method = if params.is_null() {
+                "tools/list"
+            } else {
+                "tools/call"
+            };
+            let req = req
+                .body(Body::from(
+                    json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string(),
+                ))
+                .unwrap();
+            let service = router.clone();
+            async move {
+                let r = service.oneshot(req).await.unwrap();
+                let body: Value =
+                    serde_json::from_slice(&to_bytes(r.into_body(), 100000).await.unwrap())
+                        .unwrap();
+                body["result"].clone()
+            }
+        };
+        let writer = Some((uuid::Uuid::new_v4(), "memory_append"));
+        let reader = Some((uuid::Uuid::new_v4(), "memory_read"));
+        let (a, b, chat) = tokio::join!(
+            request(writer, Value::Null),
+            request(reader, Value::Null),
+            request(None, Value::Null)
+        );
+        for (list, want) in [
+            (a, vec!["memory_append"]),
+            (b, vec!["memory_read"]),
+            (chat, vec!["memory_append", "memory_read"]),
+        ] {
+            let names: Vec<_> = list["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, want);
+        }
+        let append = json!({"name":"memory_append","arguments":{"path":"test.md","text":"once"}});
+        let read = json!({"name":"memory_read","arguments":{"path":"test.md"}});
+        assert_eq!(request(writer, append.clone()).await["isError"], false);
+        assert_eq!(request(reader, append).await["isError"], true);
+        assert_eq!(request(writer, read.clone()).await["isError"], true);
+        assert_eq!(request(reader, read.clone()).await["isError"], false);
+        assert_eq!(request(None, read).await["isError"], false);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("test.md"))?,
+            "once"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dispatch_matches_discovery() -> Result<()> {
         use tower::ServiceExt;
         let tmp = tempfile::tempdir()?;
@@ -607,6 +754,26 @@ mod tests {
         let decode = |r: Response| async move {
             serde_json::from_slice::<Value>(&to_bytes(r.into_body(), 10000).await.unwrap()).unwrap()
         };
+        let invocation = uuid::Uuid::new_v4().to_string();
+        let scoped = |selection: &str, method: &str| {
+            let req=Request::post("/mcp/memory").header("Content-Type","application/json")
+                .header("Host","test:12345").header("X-Grove-Run",&invocation)
+                .header("X-Grove-Tools", selection)
+                .body(Body::from(json!({"id":2,"method":method,"params":{"name":"memory_append","arguments":{"path":"test.md","text":"hidden"}}}).to_string())).unwrap();
+            router.clone().oneshot(req)
+        };
+        assert_eq!(
+            decode(scoped("[]", "tools/list").await?).await["result"]["tools"],
+            json!([])
+        );
+        assert_eq!(
+            decode(scoped(r#"["memory_append","memory_write"]"#, "tools/list").await?).await
+                ["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         let list = decode(query("test:12345", "tools/list", json!({})).await?).await;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -622,13 +789,24 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("test.md"))?,
             "hello"
         );
+        assert_eq!(
+            decode(scoped("[]", "tools/call").await?).await["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("test.md"))?,
+            "hello"
+        );
         let raw =
             std::fs::read_to_string(std::fs::read_dir(log_dir.path())?.next().unwrap()?.path())?;
         let events: Vec<Value> = raw
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[4]["invocationUid"], invocation);
+        assert_eq!(events[5]["invocationUid"], invocation);
+        assert_eq!(events[5]["status"], "failed");
         assert_eq!(events[0]["tool"], "memory_write");
         assert_eq!(events[1]["status"], "failed");
         assert_eq!(events[2]["arguments"]["path"], "test.md");

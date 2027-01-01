@@ -944,8 +944,19 @@ impl App {
                 if crate::backup::agent::held(db.connection(), &id)? {
                     return Ok(Some(now() + 30));
                 }
-                let decision =
-                    crate::queue::admit(&db, &id, &uid, a.spec.max_queue_depth, a.enabled())?;
+                let host = crate::hosted::available(&db, &id, &uid, r)?;
+                let decision = if host.is_some() {
+                    crate::queue::admit_slot(
+                        &db,
+                        &id,
+                        &uid,
+                        a.spec.max_queue_depth,
+                        a.enabled(),
+                        true,
+                    )?
+                } else {
+                    crate::queue::admit(&db, &id, &uid, a.spec.max_queue_depth, a.enabled())?
+                };
                 if decision == Decision::Start {
                     let tx = db.connection().unchecked_transaction()?;
                     ensure!(!a.spec.suspended, "suspended");
@@ -979,10 +990,19 @@ impl App {
                         "INSERT INTO provenance(run,trigger,schedule) VALUES(?,?,?)",
                         params![uid, trigger, r.spec.schedule_uid],
                     )?;
+                    if let Some(host) = &host {
+                        tx.execute(
+                            "INSERT INTO hosted(task,host) VALUES(?,?)",
+                            params![uid, host],
+                        )?;
+                    }
                     let removed = tx.execute("DELETE FROM waiting WHERE run=?", [&uid])?;
                     tx.commit()?;
                     db.record(agent_operator::store::Activity::Waiting(-(removed as i64)));
                     db.record(agent_operator::store::Activity::Admitted);
+                    if let Some(host) = host {
+                        crate::artifacts::notify(&host);
+                    }
                 }
                 decision
             };
@@ -1006,7 +1026,7 @@ impl App {
             }
         }
         let a = agent.as_ref();
-        let (id, retry, retiring, inactivity, hold, phase, unknown) = {
+        let (id, retry, retiring, inactivity, hold, phase, unknown, hosted) = {
             let mut db = self.db.lock().await;
             let (id, grant, retry): (String, String, i64) = db.connection().query_row(
                 "SELECT agent,grant_hash,retry FROM runs JOIN runtime ON run=uid WHERE uid=?",
@@ -1052,20 +1072,26 @@ impl App {
                     .connection()
                     .prepare("SELECT 1 FROM workloads WHERE run=? AND lost=1")?
                     .exists([&uid])?;
-            match db.phase(&uid)? {
-                Phase::Running if !hold && (changed || deleting) => {
-                    db.observe(&uid, Event::ModelFailed)?;
+            let hosted = crate::hosted::reconcile(&mut db, &uid, changed || deleting)?.is_some();
+            if !hosted {
+                match db.phase(&uid)? {
+                    Phase::Running if !hold && (changed || deleting) => {
+                        db.observe(&uid, Event::ModelFailed)?;
+                    }
+                    Phase::Provisioning if changed || deleting || retiring => {
+                        db.observe(&uid, Event::Rejected)?;
+                    }
+                    _ => {}
                 }
-                Phase::Provisioning if changed || deleting || retiring => {
-                    db.observe(&uid, Event::Rejected)?;
-                }
-                _ => {}
             }
             let phase = db.phase(&uid)?;
-            let unknown = runtime::unknown(&db, &uid)?;
-            (id, retry, retiring, inactivity, hold, phase, unknown)
+            let unknown = !hosted && runtime::unknown(&db, &uid)?;
+            (
+                id, retry, retiring, inactivity, hold, phase, unknown, hosted,
+            )
         };
-        if !workers.contains_key(&uid)
+        if !hosted
+            && !workers.contains_key(&uid)
             && !matches!(phase, Phase::Done(_))
             && (phase != Phase::Provisioning || a.is_some_and(Agent::enabled))
         {

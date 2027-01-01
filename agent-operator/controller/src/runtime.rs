@@ -953,7 +953,7 @@ pub(crate) fn observe_row(
         let busy = artifacts::inbox(db, &agent, &uid, ready.then_some(instance), retiring)?;
         if exited {
             db.observe(&uid, Event::ModelFailed)?;
-        } else if retiring && !busy {
+        } else if retiring && !busy && !crate::hosted::occupied(db, &uid)? {
             db.observe(&uid, Event::ModelSucceeded)?;
         }
     } else if exited {
@@ -1132,6 +1132,11 @@ async fn observe(app: &App, r: &AgentRun, a: &Agent, stop: Retirement) -> Result
     // A resident without its registered home binding cannot use its tools.
     // Drain it through normal reconciliation so the replacement is provisioned
     // with the current binding. Never replay a one-shot invocation.
+    let stop = if r.spec.persistent && crate::hosted::occupied(&*app.db.lock().await, &uid)? {
+        Retirement::Keep
+    } else {
+        stop
+    };
     let inactivity = matches!(stop, Retirement::Inactive);
     if inactivity && crate::demand::separated() {
         crate::demand::retire_inactive(app, &a.id(), &uid).await?;
