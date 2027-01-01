@@ -215,7 +215,11 @@ impl Tower {
             frame,
             heading,
             Line::from(" ◆ Paperwork").fg(GOLD).bold(),
-            Line::from(format!(" {state} ")).fg(NIGHT).bg(color).bold(),
+            match self.page {
+                Page::ReviewButton => Line::from(" [Review] ").fg(NIGHT).bg(MINT).bold(),
+                Page::Talk | Page::Edit(_) => Line::from(" [Review] ").fg(GOLD).bold(),
+                _ => Line::from(format!(" {state} ")).fg(NIGHT).bg(color).bold(),
+            },
             C(77, 49, 52),
         );
         if matches!(self.page, Page::Review | Page::Filing | Page::Done) {
@@ -355,7 +359,7 @@ impl Tower {
             input(
                 frame,
                 edit,
-                " ^G  Chat ",
+                " Chat ",
                 &chat.draft,
                 "Ask a question…",
                 (self.page == Page::Talk).then_some(chat.draft.len()),
@@ -437,13 +441,11 @@ impl Tower {
             Page::Filing => " Sending…",
             Page::Done if state == "REVISE" => " Tab revise   Esc leave   PgUp/Dn scroll",
             Page::Done => " Esc leave   PgUp/Dn scroll",
-            _ if area.width >= 91 => {
-                " Tab field   ^G chat   ^R review   Enter ask / newline   ^U clear   PgUp/Dn chat   Esc leave"
-            }
-            _ if area.width >= 70 => {
-                " Tab field   ^G chat   ^R review   Enter ask / newline   Esc leave"
-            }
-            _ => " Tab field   ^G chat   ^R review   Esc leave",
+            Page::ReviewButton => " Tab/Shift+Tab move   Enter review   Esc leave",
+            Page::Talk => " Tab/Shift+Tab move   Enter ask   Esc leave",
+            Page::Edit(2) => " Tab/Shift+Tab move   Enter newline   Esc leave",
+            Page::Edit(3) => " Tab/Shift+Tab move   ← → access   Esc leave",
+            Page::Edit(_) => " Tab/Shift+Tab move   Esc leave",
         };
         frame.render_widget(Paragraph::new(legend).fg(MINT).bg(INDIGO), keys);
     }

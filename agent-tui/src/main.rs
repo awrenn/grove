@@ -174,7 +174,7 @@ fn main() -> Result<()> {
             "--once" => once = true,
             "-h" | "--help" => {
                 println!(
-                    "grove [--gateway HOST[:PORT] | --context NAME] [-n NAMESPACE] [--identity NAME] [--once | --check-chat AGENT | --codex AGENT | --chat AGENT] [--thread new|UUID] [--model MODEL]\nConnection priority: --gateway or --context, GROVE_GATEWAY, ~/.grove/config, kubeconfig.\nTab or c cycles views. 1 Tree   2 Runs   3 Field   s Suspend/resume   S Show/hide suspended   w Create subagent   b order   z cave   m mailbox   M live Codex\ngrove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]\ngrove logout\ngrove credentials list | pending | approve ID | reject ID | revoke ID | link PROVIDER | add METHOD | replace ID METHOD [--user NAME] [--expires UNIX_TIME]\ngrove agent request JSON\ngrove identity init --username NAME | status | devices | requests | renew | history\ngrove identity request --username NAME\ngrove users create NAME --request FILE --kube-user SUBJECT [--workspace NAME --openshell PATH]\ngrove users rbac grant|revoke NAME --kube-user SUBJECT [--workspace NAME --openshell PATH (grant only)]\ngrove users pending | approve ID | list | audit | disconnect NAME | suspend NAME | resume NAME\ngrove render --input JSON"
+                    "grove [--gateway HOST[:PORT] | --context NAME] [-n NAMESPACE] [--identity NAME] [--once | --check-chat AGENT | --codex AGENT | --chat AGENT] [--thread new|UUID] [--model MODEL]\nConnection priority: --gateway or --context, GROVE_GATEWAY, ~/.grove/config, kubeconfig.\nTab or c cycles views. 1 Tree   2 Runs   3 Field   s Suspend/resume   S Show/hide suspended   w Create subagent   b order   z cave   m Chat\ngrove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]\ngrove logout\ngrove credentials list | pending | approve ID | reject ID | revoke ID | link PROVIDER | add METHOD | replace ID METHOD [--user NAME] [--expires UNIX_TIME]\ngrove agent request JSON\ngrove identity init --username NAME | status | devices | requests | renew | history\ngrove identity request --username NAME\ngrove users create NAME --request FILE --kube-user SUBJECT [--workspace NAME --openshell PATH]\ngrove users rbac grant|revoke NAME --kube-user SUBJECT [--workspace NAME --openshell PATH (grant only)]\ngrove users pending | approve ID | list | audit | disconnect NAME | suspend NAME | resume NAME\ngrove render --input JSON"
                 );
                 #[cfg(feature = "proxy")]
                 println!("grove proxy --help\n{}", grove_proxy_cli::ssh::USAGE);
@@ -188,6 +188,8 @@ fn main() -> Result<()> {
     }
     let context = resolve_context(context)?;
     chat::prepare_session(&context, &namespace)?;
+    let profile = identity.clone();
+    let prefer_saved = options.thread.is_none();
     let identity = chat::codex::Identity::load(identity, &context, &namespace)?;
     let target = format!("{context} / {namespace}");
     anyhow::ensure!(
@@ -244,10 +246,16 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    let state = ui::state::State::load(&context, &namespace, profile.as_deref());
+    if prefer_saved && let Some(panel) = initial.as_mut() {
+        panel.prefer_thread(state.thread(panel.agent_uid()));
+    }
     let mut term = ratatui::init();
     let result = (|| {
         crossterm::execute!(io::stdout(), event::EnableBracketedPaste)?;
-        watch(&mut term, context, namespace, target, identity, initial)
+        watch(
+            &mut term, context, namespace, target, identity, initial, state,
+        )
     })();
     let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
@@ -261,6 +269,7 @@ fn watch(
     target: String,
     identity: chat::codex::Identity,
     mut chat: Option<chat::Chat>,
+    mut state: ui::state::State,
 ) -> Result<()> {
     let chat_target = (context.clone(), namespace.clone());
     let enrolled = Fleet::connected(&context)?;
@@ -277,13 +286,17 @@ fn watch(
         }
     });
     let mut f = Fleet::default();
-    let mut v = View::default();
+    let mut v = state.view(chat.is_some());
+    let mut loaded = false;
     let mut notice = None;
     let mut dialog: Option<manage::Dialog> = None;
     let mut failure = None;
     let mut last = None::<Instant>;
     let mut busy = false;
     let mut pages = Vec::<String>::new();
+    if v.page == Page::Runs {
+        pages.push(String::new());
+    }
     let mut fleet_changed = !enrolled;
     let mut dirty = true;
     loop {
@@ -311,11 +324,14 @@ fn watch(
             match result {
                 Ok(model::PageData::History(page)) => {
                     live.history(&mut f, page, now);
+                    state.restore_selection(&mut v, &f, true);
                     redraw = true;
                     failure = None;
                 }
                 Ok(model::PageData::Snapshot(new)) => {
                     f = new;
+                    loaded = true;
+                    state.restore_selection(&mut v, &f, true);
                     v.refresh(&f, chat.as_ref().map(chat::Chat::agent_uid));
                     failure = None;
                     last = Some(Instant::now());
@@ -337,6 +353,10 @@ fn watch(
                         }
                     }
                     live.apply(&mut f, change, now, snapshot);
+                    if snapshot {
+                        loaded = true;
+                        state.restore_selection(&mut v, &f, false);
+                    }
                     redraw = true;
                 }
                 events::Update::Connected => {
@@ -350,6 +370,7 @@ fn watch(
                 events::Update::Offline => {
                     v.connected = Some(false);
                     if enrolled {
+                        loaded = false;
                         live.reset(&mut f);
                         redraw = true;
                         failure = Some(anyhow::anyhow!("Fleet stream disconnected"));
@@ -452,14 +473,12 @@ fn watch(
             if key.code != K::Esc && panel.tower_blocked(&f, term.get_frame().area()).is_some() {
                 continue;
             }
-            if key.code == K::Char('g')
-                && key.modifiers == KeyModifiers::CONTROL
-                && !panel.is_tower()
-            {
-                panel.open_desk(&chat_target.0, &chat_target.1);
-                continue;
-            }
             if panel.key(key) {
+                if let Some(id) = panel.confirmed_thread()
+                    && state.remember_thread(panel.agent_uid(), id).is_err()
+                {
+                    notice = Some("Could not save chat selection");
+                }
                 chat = None;
             }
             continue;
@@ -517,8 +536,8 @@ fn watch(
             K::Char('b') => v.toggle_sidebar(),
             K::Char('z') => v.toggle_cave(&f),
             K::Esc if v.cave => v.toggle_cave(&f),
-            K::Char('q') | K::Esc => return Ok(()),
-            K::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+            K::Char('q') | K::Esc => break,
+            K::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             K::Down | K::Char('j') => v.step(&f, 1),
             K::Up | K::Char('k') => v.step(&f, -1),
             K::Home | K::Char('g') => v.step(&f, isize::MIN),
@@ -530,7 +549,7 @@ fn watch(
             K::Char(' ') | K::Enter if v.page == Page::Tree => v.fold(&f, None),
             K::Left | K::Char('h') => v.fold(&f, Some(true)),
             K::Right | K::Char('l') => v.fold(&f, Some(false)),
-            K::Char('m' | 'M') if failure.is_none() && v.page != Page::Runs => {
+            K::Char('m') if failure.is_none() && v.page != Page::Runs => {
                 if let Some(a) = f.agent(&v.selected) {
                     v.refresh(&f, Some(&a.uid));
                     let target = chat::Target {
@@ -539,12 +558,10 @@ fn watch(
                         name: a.name.clone(),
                         uid: a.uid.clone(),
                     };
-                    let session = if key.code == K::Char('m') {
-                        chat::Session::inbox(target)
-                    } else {
-                        chat::codex::open(target, identity.route(&a.uid))
-                    };
-                    chat = Some(chat::Chat::open(session));
+                    let session = chat::codex::open(target, identity.route(&a.uid));
+                    let mut panel = chat::Chat::open(session);
+                    panel.prefer_thread(state.thread(&a.uid));
+                    chat = Some(panel);
                 }
             }
             K::PageDown if v.page == Page::Runs && !busy && !fleet_changed => {
@@ -576,6 +593,10 @@ fn watch(
             fleet_changed = true;
         }
     }
+    if loaded && let Err(error) = state.save(&v, &f) {
+        eprintln!("Could not save Grove preferences: {error}");
+    }
+    Ok(())
 }
 
 #[cfg(feature = "proxy")]

@@ -136,37 +136,29 @@ struct Mailbox<'a> {
     pods: crate::events::Operator,
     name: &'a str,
     uid: &'a str,
-    conversation: Option<&'a str>,
+    conversation: &'a str,
     cutoff: i64,
 }
 impl Mailbox<'_> {
-    async fn rpc(&self, after: i64, body: Option<&str>, reset: bool) -> Result<Value> {
+    async fn rpc(&self, after: i64, body: Option<&str>) -> Result<Value> {
         let mut req = json!({"name":self.name,"uid":self.uid,"after":after,"body":body});
-        if let Some(key) = self.conversation {
-            req["conversation"] = json!(key);
-        }
+        req["conversation"] = json!(self.conversation);
         if self.cutoff > 0 {
             req["cutoff"] = json!(self.cutoff);
         }
-        if reset {
-            req["reset"] = json!(true);
-        }
         identity_rpc(&self.pods, req).await
     }
-    async fn call(&self, after: i64, body: Option<&str>, reset: bool) -> Result<Value> {
-        tokio::time::timeout(Duration::from_secs(20), self.rpc(after, body, reset)).await?
+    async fn call(&self, after: i64, body: Option<&str>) -> Result<Value> {
+        tokio::time::timeout(Duration::from_secs(20), self.rpc(after, body)).await?
     }
 }
-pub(super) struct Inbox(pub(super) Option<String>);
+pub(super) struct Inbox(pub(super) String);
 impl Backend for Inbox {
     fn label(&self) -> String {
         String::new()
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            reset: self.0.is_none(),
-            ..Default::default()
-        }
+        Capabilities::default()
     }
     fn invalidation(&self) -> Option<Invalidate> {
         Some(invalidate)
@@ -179,9 +171,9 @@ impl Backend for Inbox {
             uid,
         } = target;
         let (ctx, ns, name, uid) = (ctx.as_str(), ns.as_str(), name.as_str(), uid.as_str());
-        let id = self.0.as_deref().unwrap_or("Main");
+        let id = self.0.as_str();
         let mut mail = Mailbox {
-            conversation: self.0.as_deref(),
+            conversation: id,
             cutoff: 0,
             pods: crate::events::operator_connection(ctx, ns).await?,
             name,
@@ -192,34 +184,15 @@ impl Backend for Inbox {
         let mut reply = Reply::default();
         tx.send(Update::Threads(vec![id.into()]))?;
         while let Some(action) = rx.recv().await {
-            if matches!(action, Action::Reset) {
-                let Ok(response) = mail.call(after, None, true).await else {
-                    tx.send(Update::Failed("Reset unconfirmed · reopen Main"))?;
-                    return Ok(());
-                };
-                if response["reset"] == true && response["cutoff"] == after {
-                    lines.clear();
-                    reply = Reply::default();
-                    mail.cutoff = after;
-                    tx.send(Update::Reset)?;
-                } else {
-                    tx.send(Update::Rejected(match response["error"].as_str() {
-                        Some("changed") => "History changed · reopen Main",
-                        Some("pending") => "Message awaiting delivery · try again later",
-                        _ => "Reset rejected · reopen Main",
-                    }))?;
-                }
-                continue;
-            }
             if let Action::Send(_, body) = action {
                 if body.len() > 32768 {
                     tx.send(Update::Failed("Message exceeds 32 KiB"))?;
                     break;
                 }
-                let response = mail.call(after, Some(&body), false).await?;
+                let response = mail.call(after, Some(&body)).await?;
                 if response["sent"].as_i64().is_none() {
                     tx.send(Update::Failed(if response["error"] == "changed" {
-                        "Main changed · reopen before sending"
+                        "Conversation changed · reopen before sending"
                     } else if response["error"] == "suspended" {
                         "Suspended · message blocked"
                     } else {
@@ -232,9 +205,9 @@ impl Backend for Inbox {
                 ))?;
             }
             loop {
-                let Ok(page) = mail.call(after, None, false).await else {
+                let Ok(page) = mail.call(after, None).await else {
                     tx.send(Update::Failed(
-                        "Mailbox unavailable · check operator and certificate",
+                        "Tower unavailable · check operator and certificate",
                     ))?;
                     return Ok(());
                 };

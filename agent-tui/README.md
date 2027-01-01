@@ -83,6 +83,10 @@ With an enrolled Grove device, the interactive TUI receives an authorized fleet 
 
 Without a Grove session or device, the Kubernetes administrative viewer reads a snapshot using your Kubernetes credentials. This requires access to the full resources, including definitions and task text. Use `r` to pick up edits between run events. Named connections use a single Agent metadata lookup.
 
+On normal exit, Grove remembers your view, selection, sidebar settings, collapsed branches and suspended-agent filter. Closing chat remembers the last successfully opened thread for that agent. Restarting Grove leaves chat closed. Press `m` to reconnect. If the saved thread is absent from the loaded list, Grove uses the first available thread. An explicit `--thread` takes precedence.
+
+Preferences live in `$XDG_STATE_HOME/grove` (default `~/.local/state/grove`), scoped by context or gateway, namespace, user and live identity profile. Grove stores IDs and preferences only. Drafts, messages, open connections, confirmations and Wizard Tower sessions stay transient. Remove the state directory with Grove closed to reset preferences.
+
 | Key | Action |
 | --- | --- |
 | 1 / 2 / 3 | Tree / Runs / Field |
@@ -93,8 +97,7 @@ Without a Grove session or device, the Kubernetes administrative viewer reads a 
 | g / G | First / last row |
 | b | Toggle the ordered sidebar. Field shows it by default. Narrow layouts hide it when space runs out |
 | z | Enter or leave the sleeping cave |
-| m | Open the selected agent’s mailbox in Tree or Field |
-| M | Attach to a live Codex chat |
+| m | Chat with the selected agent in Tree or Field |
 | s | Suspend or resume the selected agent in Tree or Field. Enter confirms and Esc cancels |
 | Shift+S | Show or hide suspended agents across all views. Hidden by default |
 | w | Create subagent with the selected agent in Tree or Field |
@@ -118,12 +121,12 @@ cargo clippy --locked --all-targets -- -D warnings
 
 ## Wizard Tower
 
-Select any agent you can chat with and press `w`, or press `Ctrl+G` in its Main mailbox. Each visit opens a new conversation with the selected agent. Opening the desk sends no prompt. The first question or reviewed submission starts the runtime thread and includes the Tower context. Main keeps its history and draft. Your enrolled device needs normal mailbox access to that agent. A service grant by itself is insufficient. You can use the Tower without access to the agent’s parents.
+Select any agent you can chat with and press `w` in Tree or Field. Each visit opens a new conversation with the selected agent. Opening the desk sends no prompt. The first question or reviewed submission starts the runtime thread and includes the Tower context. Esc closes the Tower. Your enrolled device needs normal mailbox access to that agent. A service grant by itself is insufficient. You can use the Tower without access to the agent’s parents.
 
 1. Describe the child in chat and press Enter. The agent can ask questions, consult temporary helpers and propose a name, capabilities, standing instructions and access. Each question includes the current form. Manual edits made while you wait take precedence in the changed fields.
-2. Press Tab to cycle through the fields on the left and `Ctrl+G` to jump to chat on the right. Use arrow keys, Home, End, Backspace, Delete and Ctrl-U in text fields. Enter adds a line in instructions. In terminals with bracketed paste, multiline pastes stay in the focused field. Opening the desk from Main saves your unsent Main draft until you return. Leave capabilities blank for a child without grants or enter a comma-separated list such as `message.send, directory.publish`.
+2. Use Tab and Shift+Tab to move between Chat, Agent name, Capabilities, Instructions, Access and Review. From Chat, Shift+Tab goes straight to Review. Use arrow keys, Home, End, Backspace, Delete and Ctrl-U in text fields. Enter adds a line in instructions. In terminals with bracketed paste, multiline pastes stay in the focused field. Leave capabilities blank for a child without grants or enter a comma-separated list such as `message.send, directory.publish`.
 3. On Access, press Space or the left and right arrows to choose **User + Operator** (default), **User only** or **None**. Operator includes chat and management. The deciding agent can override your request and explain its decision.
-4. Press `Ctrl+R` to review the complete application. PgUp and PgDn scroll. Esc returns to editing. Enter sends the reviewed form in the Tower thread. The courier appears when the mailbox acknowledges the message. A receipt confirms delivery. The created stamp requires a matching reply and a visible child with the reported name, UID and owner.
+4. Select **Review** and press Enter to inspect the complete application. PgUp and PgDn scroll. Esc returns to editing. Press Enter again to send the reviewed form in the Tower thread. The courier appears when the mailbox acknowledges the message. A receipt confirms delivery. The created stamp requires a matching reply and a visible child with the reported name, UID and owner.
 5. Stay in the Tower for the decision. Esc leaves this thread and the next visit starts fresh. If the agent requests a revision, press Tab in the Tower to edit the existing form. If delivery is uncertain, check Tree and ask the host before retrying. A child without a user grant might only be visible to its creator and administrators.
 
 The desk appears from 88 × 28. Up to three unnamed helpers appear while temporary runs are active. The CLI refreshes only the selected mailbox while waiting. Smaller terminals keep both panes down to 48 × 15. Resizing preserves drafts.
@@ -150,15 +153,11 @@ Use `j` and `k` to highlight friends and see full names below the field. Tree fo
 
 Outside, only agents with a Running invocation move. Recently idle agents sleep in place. The cave holds agents idle for at least 30 minutes and, when shown, suspended agents. Grove reads `status.lastRunAt` on the Agent. The operator records the latest run status update time, falling back to run creation time. Agents without recorded runs get 30 minutes from creation. An active run brings an unsuspended agent outside on the next refresh. While either chat sidebar is open, the view follows that agent between the cave and field and keeps it selected. Closing chat leaves you in the current view. This display rule leaves scheduling and permissions unchanged. Tree and Runs include idle agents. The numbered list on the right follows the same ordering, folds and selection as the active view. Shortcuts are grouped at the left of the bottom bar and follow keyboard focus.
 
-## Human messaging
+## Chat
 
-While chat is open, animated dots over the agent stay visible through the wait, including wake-up. Main matches replies to your latest message and restores the wait from history when reopened. The sidebar shows elapsed time and reports startup, cleanup or unknown status when the current run is in one of those phases. If the agent never replies, the wait stays visible until you start fresh or send another message. An envelope marks a recent reply to a human. Live Codex chat follows the thread’s busy status.
+Press `m` to chat with the selected agent. Animated dots follow the thread’s busy status.
 
-Both chat modes show a framed, blinking portrait at the upper right when space permits. The portrait inherits the field avatar’s color, expression and headpiece. Agents can use `agents.get_self` to inspect both looks and `agents.update_avatar` to set named features. For example, `{"color":"mint","headpiece":"ears"}` changes the small avatar and `{"view":"portrait","expression":"cat"}` overrides only the portrait expression. Use `{"view":"portrait","reset":true}` to restore inheritance. Resetting the avatar restores UID defaults and preserves portrait overrides.
-
-In Main, press **Ctrl+N** and then **Enter** to start fresh with the selected agent. **Esc** cancels. Confirmation clears the draft and starts a new conversation on your next send. The operator retains previous messages, isolates late replies and leaves other people’s conversations, external chat bridges and the agent’s memory intact. A pending delivery must finish first. Ctrl+U clears just your draft.
-
-Open your Main conversation with `m`. Persistent chat agents keep a dedicated Codex thread for each human, separate from external chat bridges. A message steers an active turn or starts the next turn on that thread. Grove fetches new messages on SSE notifications and catches up after reconnecting. Enter sends to the selected UID. Opening a mailbox reads that conversation and acknowledges incoming messages. Sending queues an ordinary inbox wake for an eligible idle agent, including one in the cave. Suspended agents stay read-only. An agent must use its reply tool for an answer to appear. Check history before resending after an interrupted submission.
+Chat shows a framed, blinking portrait at the upper right when space permits. The portrait inherits the field avatar’s color, expression and headpiece. Agents can use `agents.get_self` to inspect both looks and `agents.update_avatar` to set named features. For example, `{"color":"mint","headpiece":"ears"}` changes the small avatar and `{"view":"portrait","expression":"cat"}` overrides only the portrait expression. Use `{"view":"portrait","reset":true}` to restore inheritance. Resetting the avatar restores UID defaults and preserves portrait overrides.
 
 Grove keeps the private key and enrollment bundle under `$XDG_CONFIG_HOME/grove` or `~/.config/grove`. Devices using Kubernetes transport need permission to list pods and port-forward in the operator namespace. For the first administrator see [bootstrap](../README.md#identity).
 
@@ -170,15 +169,15 @@ Use `grove identity devices`, `grove identity revoke FINGERPRINT`, `grove identi
 
 ## Chat backends
 
-The sidebar uses the same [viewport](src/chat/viewport.rs) for the Grove mailbox (`m`) and live Codex (`M`). Each is a built-in Rust plugin compiled into the CLI. The mailbox owns the persistent Main conversation and can wake an agent. Live Codex attaches to a running agent. Their histories remain separate.
+The sidebar uses the [viewport](src/chat/viewport.rs) to display live Codex chat. Wizard Tower uses a separate Grove conversation for each visit.
 
-To add a backend, implement [Backend](src/chat.rs) in a module under `src/chat/` and register a session factory with the CLI. Declare support for creating, switching and resetting threads independently. The worker receives read and send actions, publishes thread snapshots with attributed messages, and signals changes to the selected thread. Confirm sends only after receiving a receipt. The viewport keeps drafts, selection, scrolling and activity indicators local. Closing the viewport closes the command channel.
+To add a backend, implement [Backend](src/chat.rs) in a module under `src/chat/` and register a session factory with the CLI. Declare support for creating and switching threads independently. The worker receives read and send actions, publishes thread snapshots with attributed messages, and signals changes to the selected thread. Confirm sends only after receiving a receipt. The viewport keeps drafts, selection, scrolling and activity indicators local. Closing the viewport closes the command channel.
 
 The [Codex plugin](src/chat/codex/mod.rs) attaches to the selected loaded thread and refreshes its history on turn, message and thread status notifications. An event during a read requests a follow-up snapshot. The [connection](src/chat/codex/attach.rs) handles transport and attribution for both the sidebar and native TUI.
 
 ## Live Codex chat
 
-Select an agent with a Codex app-server and press `M`. Grove can wake a sleeping agent. Chat opens on the right of the animated field. The header identifies the loaded Codex thread. When the server has no loaded threads, the first send creates one. Use Tab with an empty draft to cycle threads, Page Up and Page Down to scroll, Ctrl-U to clear the draft and Enter to start a turn on an idle thread. Esc closes chat and returns control to the field. Only user and agent text appears in the transcript. For ephemeral threads Codex exposes status without history, so Grove displays the status and keeps the sidebar read-only. A lost submission receipt requires checking history before retrying.
+Select an agent with a Codex app-server and press `m`. Grove can wake a sleeping agent. Chat opens on the right of the animated field. The header identifies the loaded Codex thread. When the server has no loaded threads, the first send creates one. Use Tab or Shift+Tab with an empty draft to cycle threads, Page Up and Page Down to scroll, Ctrl-U to clear the draft and Enter to start a turn on an idle thread. Esc closes chat and returns control to the field. Only user and agent text appears in the transcript. For ephemeral threads Codex exposes status without history, so Grove displays the status and keeps the sidebar read-only. A lost submission receipt requires checking history before retrying.
 
 Grove allows 110 seconds for startup. HTTP 502, 503 and 504 responses and unexpected WebSocket transport drops get up to eight retries with jittered exponential backoff capped at four seconds. The sidebar and `--check-chat` include initialization and the loaded-thread listing in this window. The native Codex TUI takes over after the WebSocket upgrade. Grove stops on access denial or a lost gateway admission reply. It never retries thread creation or a turn.
 
@@ -194,7 +193,7 @@ Run `grove --codex assistant` to start the installed Codex CLI against the agent
 
 ### Named live chat identities
 
-Use `grove --identity alice` or set `GROVE_IDENTITY=alice`. The flag takes precedence. This selects routes for **M**, `--codex` and `--check-chat`. The **m** mailbox uses the active Grove session or enrolled device.
+Use `grove --identity alice` or set `GROVE_IDENTITY=alice`. The flag takes precedence. This selects routes for **m**, `--codex` and `--check-chat`. Wizard Tower uses the active Grove session or enrolled device.
 
 Create `$XDG_CONFIG_HOME/grove/identities/alice.json` (normally `~/.config/grove/identities/alice.json`). Replace the example keys with agent UIDs from the authenticated fleet request in [human access](../docs/access.md).
 

@@ -1,3 +1,4 @@
+pub mod state;
 mod wizard;
 pub(crate) use wizard::draw as draw_wizard;
 mod field;
@@ -48,7 +49,7 @@ fn phase_color(s: &str) -> Color {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Page {
     #[default]
     Tree,
@@ -257,25 +258,22 @@ pub fn chat_layout(area: Rect) -> (Rect, Rect) {
     )
 }
 
-pub fn chat_shortcuts(frame: &mut Frame, reset: bool, switch: bool, confirming: bool) {
-    if confirming {
-        shortcut_bar(frame, vec![("Esc", "Cancel"), ("Enter", "Start fresh")]);
-    } else {
-        let mut keys = vec![("Esc", "Close"), ("Enter", "Send")];
-        if reset {
-            keys.extend([("^G", "Wizard Tower"), ("^N", "New chat")]);
-        }
-        if switch {
-            keys.push(("Tab", "Thread"));
-        }
-        keys.extend([("Pg↑↓", "Scroll"), ("^U", "Clear draft")]);
-        shortcut_bar(frame, keys);
+pub fn chat_shortcuts(frame: &mut Frame, switch: bool) {
+    let mut keys = vec![("Esc", "Close"), ("Enter", "Send")];
+    if switch {
+        keys.push(("Tab/Shift+Tab", "Thread"));
     }
+    keys.push(("Pg↑↓", "Scroll"));
+    shortcut_bar(frame, keys);
 }
 
 fn shortcuts(frame: &mut Frame, v: &View, f: &Fleet) {
     let mut entries = Vec::new();
-    entries.extend([("↑↓", "Move"), ("Tab", "View"), ("b", "Order")]);
+    entries.extend([("↑↓", "Move"), ("Tab", "View")]);
+    if v.page != Page::Runs {
+        entries.push(("m", "Chat"));
+    }
+    entries.push(("b", "Order"));
     entries.push((
         "S",
         if frame.area().width < 58 {
@@ -289,7 +287,7 @@ fn shortcuts(frame: &mut Frame, v: &View, f: &Fleet) {
     if v.page != Page::Runs {
         let suspended = f.agent(&v.selected).is_some_and(|a| a.state == "Suspended");
         entries.push(("s", if suspended { "Resume" } else { "Suspend" }));
-        entries.extend([("m", "Mail"), ("M", "Live"), ("w", "Create subagent")]);
+        entries.push(("w", "Create subagent"));
     } else {
         entries.push(("PgUp/PgDn", "History"));
     }
@@ -765,6 +763,30 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn tree_and_field_offer_one_chat_shortcut() {
+        for page in [Page::Tree, Page::Field] {
+            let view = View {
+                page,
+                ..Default::default()
+            };
+            for width in [48, 180] {
+                let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+                term.draw(|frame| shortcuts(frame, &view, &Fleet::default()))
+                    .unwrap();
+                let bar: String = term
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+                assert!(bar.contains("m Chat"));
+                assert!(!bar.contains("Mail") && !bar.contains("M Live"));
+            }
+        }
+    }
 
     #[test]
     fn route_moves_in_both_directions() {

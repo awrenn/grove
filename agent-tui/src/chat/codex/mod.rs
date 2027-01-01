@@ -53,7 +53,6 @@ impl Backend for Codex {
         Capabilities {
             create: true,
             switch: true,
-            ..Default::default()
         }
     }
     fn label(&self) -> String {
@@ -393,7 +392,6 @@ async fn connected<S: AsyncRead + AsyncWrite + Unpin>(
                 let sent = timeout(limit, rpc.send(&id, &text)).await;
                 (id, Some(sent))
             }
-            Action::Reset => bail!("unsupported thread reset"),
         };
         if let Some(result) = submission {
             if !matches!(result, Ok(Ok(()))) {

@@ -71,9 +71,10 @@ pub struct Chat {
     via: String,
     uid: String,
     opened: Instant,
-    confirming: bool,
     threads: Vec<String>,
     selected: usize,
+    preferred: Option<String>,
+    confirmed: Option<String>,
     lines: Vec<Message>,
     draft: String,
     scroll: u16,
@@ -108,9 +109,10 @@ impl Chat {
             via,
             uid,
             opened: Instant::now(),
-            confirming: false,
             threads: vec![],
             selected: 0,
+            preferred: None,
+            confirmed: None,
             lines: vec![],
             draft: String::new(),
             scroll: 0,
@@ -140,6 +142,12 @@ impl Chat {
         let phase = (self.opened.elapsed().as_millis() / 320 % 3) as usize;
         Some(["(·  )", "(·· )", "(···)"][phase])
     }
+    pub fn prefer_thread(&mut self, id: Option<String>) {
+        self.preferred = id;
+    }
+    pub fn confirmed_thread(&self) -> Option<&str> {
+        self.confirmed.as_deref()
+    }
     pub fn agent_uid(&self) -> &str {
         &self.uid
     }
@@ -162,6 +170,11 @@ impl Chat {
             match self.rx.try_recv() {
                 Ok(Update::Waking) => self.status = "Waking agent…",
                 Ok(Update::Threads(ids)) => {
+                    self.selected = self
+                        .preferred
+                        .take()
+                        .and_then(|preferred| ids.iter().position(|id| *id == preferred))
+                        .unwrap_or_default();
                     self.threads = ids;
                     if self.threads.is_empty() && !self.capabilities.create {
                         self.pending = false;
@@ -186,6 +199,9 @@ impl Chat {
                 }
                 Ok(Update::History(thread)) => {
                     if self.threads.get(self.selected) == Some(&thread.id) {
+                        if self.tower.is_none() {
+                            self.confirmed = Some(thread.id);
+                        }
                         self.cursor = thread.cursor;
                         if self.latest_event <= self.cursor {
                             self.latest_event = 0;
@@ -205,21 +221,6 @@ impl Chat {
                         };
                         self.status = thread.status;
                     }
-                }
-                Ok(Update::Reset) => {
-                    self.activity = Activity::Idle;
-                    self.lines.clear();
-                    self.draft.clear();
-                    self.scroll = 0;
-                    self.pending = false;
-                    self.sending = false;
-                    self.status = "New conversation";
-                }
-                Ok(Update::Rejected(reason)) => {
-                    self.status = reason;
-                    self.activity = Activity::Idle;
-                    self.pending = false;
-                    self.sending = false;
                 }
                 Ok(Update::TemporaryChildren(count)) => {
                     if let Some(tower) = &mut self.tower {
@@ -259,11 +260,7 @@ impl Chat {
                 self.changed = true;
             }
         }
-        if !self.dead
-            && !self.pending
-            && !self.confirming
-            && (self.changed || self.latest_event > 0)
-        {
+        if !self.dead && !self.pending && (self.changed || self.latest_event > 0) {
             self.changed = false;
             self.latest_event = 0;
             self.read()
@@ -284,40 +281,26 @@ impl Chat {
         if let Some(tower) = &mut self.tower
             && let Some(exit) = tower.key(key, self.sending && !self.dead)
         {
-            return exit && self.leave_desk();
-        }
-        if self.confirming {
-            self.confirming = false;
-            if key.code == K::Enter
-                && !self.dead
-                && !self.pending
-                && self.tx.try_send(Action::Reset).is_ok()
-            {
-                self.sending = true;
-                self.pending = true;
-                self.status = "Starting fresh…";
-            }
-            return false;
+            return exit;
         }
         match key.code {
             K::Esc => return self.dead || !self.sending,
             K::PageUp => self.scroll = self.scroll.saturating_add(8),
             K::PageDown => self.scroll = self.scroll.saturating_sub(8),
             _ if self.dead || self.sending => {}
-            K::Char('n')
-                if self.capabilities.reset
-                    && !self.pending
-                    && key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                self.confirming = true
-            }
-            K::Tab
+            K::Tab | K::BackTab
                 if self.capabilities.switch
                     && self.threads.len() > 1
                     && !self.pending
                     && self.draft.is_empty() =>
             {
-                self.selected = (self.selected + 1) % self.threads.len();
+                let n = self.threads.len();
+                self.selected =
+                    if key.code == K::BackTab || key.modifiers.contains(KeyModifiers::SHIFT) {
+                        (self.selected + n - 1) % n
+                    } else {
+                        (self.selected + 1) % n
+                    };
                 self.lines.clear();
                 self.ready = false;
                 self.scroll = 0;
@@ -376,12 +359,7 @@ impl Chat {
         if area.width < 3 || area.height < 9 {
             return;
         }
-        crate::ui::chat_shortcuts(
-            frame,
-            self.capabilities.reset,
-            self.capabilities.switch,
-            self.confirming,
-        );
+        crate::ui::chat_shortcuts(frame, self.capabilities.switch && self.threads.len() > 1);
         let panel = Block::default()
             .borders(ratatui::widgets::Borders::LEFT)
             .border_style(Style::default().fg(Color::DarkGray))
@@ -428,22 +406,22 @@ impl Chat {
             head,
         );
         frame.render_widget(
-            Paragraph::new(if self.confirming {
-                " New chat? Enter yes · Esc cancel".into()
-            } else if let Activity::Delivery(reply) = self.activity
-                && self.ready
-                && !self.dead
-                && !self.sending
-            {
-                let phase = fleet
-                    .runs
-                    .iter()
-                    .find(|r| r.agent == self.uid && r.active())
-                    .map(|r| r.phase.as_str());
-                format!(" {}", reply.label(chrono::Utc::now().timestamp(), phase))
-            } else {
-                format!(" {}", self.status)
-            })
+            Paragraph::new(
+                if let Activity::Delivery(reply) = self.activity
+                    && self.ready
+                    && !self.dead
+                    && !self.sending
+                {
+                    let phase = fleet
+                        .runs
+                        .iter()
+                        .find(|r| r.agent == self.uid && r.active())
+                        .map(|r| r.phase.as_str());
+                    format!(" {}", reply.label(chrono::Utc::now().timestamp(), phase))
+                } else {
+                    format!(" {}", self.status)
+                },
+            )
             .wrap(Wrap { trim: false })
             .style(Style::default().fg(Color::LightYellow)),
             status,
@@ -465,16 +443,12 @@ impl Chat {
             .saturating_sub(body.height)
             .saturating_sub(self.scroll);
         frame.render_widget(msgs.scroll((offset, 0)), body);
-        let label = if self.confirming {
-            " Enter new · Esc cancel "
-        } else {
-            " Message "
-        };
+        let label = " Message ";
         let draft = Paragraph::new(self.draft.as_str()).block(Block::bordered().title(label));
         let length = Paragraph::new(self.draft.as_str()).line_width();
         let pos = length.saturating_sub(input.width.saturating_sub(3) as usize);
         frame.render_widget(draft.scroll((0, pos as u16)), input);
-        if !self.dead && !self.sending && !self.confirming {
+        if !self.dead && !self.sending {
             let cursor = (length.saturating_sub(pos) as u16).min(input.width.saturating_sub(3));
             frame.set_cursor_position((input.x + 1 + cursor, input.y + 1));
         }
@@ -491,7 +465,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
-    fn main_refreshes_on_events_and_reconnect_even_during_a_read() {
+    fn tower_refreshes_on_events_and_reconnect_even_during_a_read() {
         let (tx, mut commands) = tokio::sync::mpsc::channel(1);
         let (updates, rx) = mpsc::channel();
         let mut chat = Chat {
@@ -501,9 +475,10 @@ mod tests {
             via: String::new(),
             uid: "a".into(),
             opened: Instant::now(),
-            confirming: false,
-            threads: vec!["Main".into()],
+            threads: vec!["tower-key".into()],
             selected: 0,
+            preferred: None,
+            confirmed: None,
             lines: vec![],
             draft: String::new(),
             scroll: 0,
@@ -512,10 +487,7 @@ mod tests {
             pending: false,
             sending: false,
             dead: false,
-            capabilities: Capabilities {
-                reset: true,
-                ..Default::default()
-            },
+            capabilities: Capabilities::default(),
             invalidation: Some(super::super::mailbox::invalidate),
             changed: false,
             latest_event: 0,
@@ -541,7 +513,7 @@ mod tests {
         let history = |cursor, sent, answered| {
             updates
                 .send(Update::History(Thread {
-                    id: "Main".into(),
+                    id: "tower-key".into(),
                     messages: vec![Message::new(Author::Agent, "prior")],
                     can_send: true,
                     busy: false,
@@ -590,22 +562,9 @@ mod tests {
         chat.tick();
         assert!(chat.bubble().is_some());
         chat.draft = "unsent".into();
-        let new = KeyEvent::new(K::Char('n'), KeyModifiers::CONTROL);
-        chat.key(new);
-        assert!(chat.confirming);
-        assert!(!chat.key(KeyEvent::new(K::Esc, KeyModifiers::NONE)));
-        assert_eq!(chat.draft, "unsent");
+        chat.key(KeyEvent::new(K::Char('u'), KeyModifiers::CONTROL));
+        assert!(chat.draft.is_empty() && chat.bubble().is_some());
         assert!(commands.try_recv().is_err());
-        chat.key(new);
-        chat.invalidate(None);
-        chat.tick();
-        chat.key(KeyEvent::new(K::Enter, KeyModifiers::NONE));
-        assert!(matches!(commands.try_recv(), Ok(Action::Reset)));
-        assert_eq!(chat.lines[0].text, "prior");
-        updates.send(Update::Reset).unwrap();
-        chat.tick();
-        assert!(chat.lines.is_empty() && chat.draft.is_empty());
-        assert!(chat.bubble().is_none());
     }
 
     fn live_panel() -> Chat {
@@ -616,9 +575,10 @@ mod tests {
             via: String::new(),
             uid: "a".into(),
             opened: Instant::now(),
-            confirming: false,
             threads: vec!["thread-1".into()],
             selected: 0,
+            preferred: None,
+            confirmed: None,
             lines: vec![Message::new(Author::Agent, "Hello")],
             draft: "draft".into(),
             scroll: 0,
@@ -630,7 +590,6 @@ mod tests {
             capabilities: Capabilities {
                 create: true,
                 switch: true,
-                ..Default::default()
             },
             invalidation: None,
             changed: false,
@@ -638,6 +597,58 @@ mod tests {
             cursor: 0,
             tx: tokio::sync::mpsc::channel(1).0,
             rx: mpsc::channel().1,
+        }
+    }
+
+    #[test]
+    fn prefer_only_an_available_thread_and_wait_for_its_history() {
+        for (preferred, expected) in [("second", "second"), ("missing", "first")] {
+            let (tx, mut commands) = tokio::sync::mpsc::channel(1);
+            let (updates, rx) = mpsc::channel();
+            let mut chat = Chat {
+                tx,
+                rx,
+                ..live_panel()
+            };
+            chat.prefer_thread(Some(preferred.into()));
+            updates
+                .send(Update::Threads(vec!["first".into(), "second".into()]))
+                .unwrap();
+            chat.tick();
+            assert!(matches!(commands.try_recv(),Ok(Action::Read(id)) if id == expected));
+            assert!(chat.confirmed_thread().is_none());
+            updates
+                .send(Update::History(Thread {
+                    id: expected.into(),
+                    messages: vec![],
+                    can_send: true,
+                    busy: false,
+                    status: "Ready",
+                    cursor: 0,
+                    delivery: Delivery::default(),
+                }))
+                .unwrap();
+            chat.tick();
+            assert_eq!(chat.confirmed_thread(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn thread_navigation_wraps_both_ways_and_protects_drafts() {
+        for (key, expected) in [(K::Tab, "second"), (K::BackTab, "third")] {
+            let (tx, mut commands) = tokio::sync::mpsc::channel(1);
+            let mut panel = Chat {
+                tx,
+                threads: vec!["first".into(), "second".into(), "third".into()],
+                ..live_panel()
+            };
+            let event = KeyEvent::new(key, KeyModifiers::NONE);
+            panel.key(event);
+            assert_eq!(panel.draft, "draft");
+            assert!(commands.try_recv().is_err());
+            panel.draft.clear();
+            panel.key(event);
+            assert!(matches!(commands.try_recv(), Ok(Action::Read(id)) if id == expected));
         }
     }
 

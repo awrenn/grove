@@ -98,6 +98,7 @@ impl Message {
 enum Page {
     Talk,
     Edit(usize),
+    ReviewButton,
     Review,
     Filing,
     Done,
@@ -111,7 +112,6 @@ struct ProposalRequest {
 }
 
 pub(super) struct Tower {
-    main: Option<Box<Chat>>,
     access: usize,
     context: String,
     namespace: String,
@@ -132,34 +132,9 @@ impl Chat {
     pub fn tower(target: Target) -> Self {
         let tower = Tower::new(target.context.clone(), target.namespace.clone());
         let key = format!("{:032x}", rand::random::<u128>());
-        let mut chat = Self::open(Session::start(target, mailbox::Inbox(Some(key))));
+        let mut chat = Self::open(Session::start(target, mailbox::Inbox(key)));
         chat.tower = Some(tower);
         chat
-    }
-    pub fn open_desk(&mut self, context: &str, namespace: &str) {
-        if self.capabilities.reset && !self.confirming && !self.sending && !self.dead && self.ready
-        {
-            let desk = Self::tower(Target {
-                context: context.into(),
-                namespace: namespace.into(),
-                name: self.name.clone(),
-                uid: self.uid.clone(),
-            });
-            self.enter_desk(desk);
-        }
-    }
-    fn enter_desk(&mut self, desk: Self) {
-        let main = std::mem::replace(self, desk);
-        self.tower.as_mut().unwrap().main = Some(Box::new(main));
-    }
-    pub(super) fn leave_desk(&mut self) -> bool {
-        if let Some(main) = self.tower.as_mut().and_then(|t| t.main.take()) {
-            *self = *main;
-            self.changed = true;
-            false
-        } else {
-            true
-        }
     }
     pub fn tower_blocked(&self, fleet: &Fleet, area: Rect) -> Option<&'static str> {
         self.tower.as_ref()?;
@@ -182,7 +157,7 @@ impl Chat {
     pub(super) fn file_application(&mut self) {
         let Some(t) = &mut self.tower else { return };
         if !self.ready || self.dead || self.pending || self.sending {
-            t.note = format!("Mailbox unavailable · {}", self.status);
+            t.note = format!("Tower unavailable · {}", self.status);
             return;
         }
         let Some(id) = self.threads.get(self.selected) else {
@@ -199,13 +174,10 @@ impl Chat {
             self.pending = true;
             self.activity = Activity::Sending;
         } else {
-            t.note = "Mailbox busy · try again".into();
+            t.note = "Tower busy · try again".into();
         }
     }
     pub fn paste(&mut self, text: &str) {
-        if self.confirming {
-            return;
-        }
         let text = clean(
             &text
                 .replace("\r\n", "\n")
@@ -246,7 +218,6 @@ impl Tower {
         Self {
             context,
             namespace,
-            main: None,
             access: 0,
             submitted: None,
             introduced: false,
@@ -353,7 +324,7 @@ User request:
                     self.note = if kept {
                         "Updated · kept your manual edits"
                     } else {
-                        "Agent filled the form · Ctrl+R to review"
+                        "Agent filled the form · select Review"
                     }
                     .into();
                 } else {
@@ -380,7 +351,7 @@ User request:
             self.review = Value::Null;
             self.submitted = None;
             self.filed_at = None;
-            self.note = "Revise the form · Ctrl+R to review again".into();
+            self.note = "Revise the form and select Review again".into();
             true
         } else {
             false
@@ -426,42 +397,43 @@ User request:
 
     pub(super) fn key(&mut self, key: KeyEvent, sending: bool) -> Option<bool> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let focus_chat = key.code == K::Char('g') && key.modifiers == KeyModifiers::CONTROL;
+        let back = key.code == K::BackTab
+            || (key.code == K::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
         match (&self.page, key.code) {
             (Page::Filing, _) => {}
             (_, K::Esc) if self.page != Page::Review => return Some(!sending),
             (Page::Review | Page::Done, K::PageUp) => self.scroll = self.scroll.saturating_sub(5),
             (Page::Review | Page::Done, K::PageDown) => self.scroll = self.scroll.saturating_add(5),
             (Page::Done, _) => {}
-            (_, code)
-                if focus_chat
-                    || code == K::Tab
-                    || (self.page == Page::Review && code == K::Esc) =>
-            {
-                self.cursor = None;
-                self.page = match &self.page {
-                    _ if focus_chat => Page::Talk,
-                    Page::Edit(i) => Page::Edit((i + 1) % 4),
-                    _ => Page::Edit(0),
-                };
-                if !self.review.is_null() {
-                    self.review = Value::Null;
-                    self.note = "Editing · Ctrl+R to review again".into();
-                }
+            (Page::Review, K::Esc) => {
+                self.review = Value::Null;
+                self.page = Page::ReviewButton;
+                self.note = "Editing · select Review when ready".into();
             }
             (Page::Review, _) => {}
-            (_, K::Char('r')) if !sending && key.modifiers == KeyModifiers::CONTROL => {
-                match self.paper().request() {
-                    Ok(request) => {
-                        self.pending = None;
-                        self.review = request;
-                        self.page = Page::Review;
-                        self.scroll = 0;
-                        self.note = "Enter to submit · Esc to edit".into();
-                    }
-                    Err(err) => self.note = err.into(),
-                }
+            (_, K::Tab | K::BackTab) => {
+                self.cursor = None;
+                self.page = match (&self.page, back) {
+                    (Page::Talk, false) => Page::Edit(0),
+                    (Page::Talk, true) | (Page::Edit(3), false) => Page::ReviewButton,
+                    (Page::ReviewButton, true) => Page::Edit(3),
+                    (Page::Edit(0), true) | (Page::ReviewButton, false) => Page::Talk,
+                    (Page::Edit(i), true) => Page::Edit(i - 1),
+                    (Page::Edit(i), false) => Page::Edit(i + 1),
+                    _ => unreachable!(),
+                };
             }
+            (Page::ReviewButton, K::Enter) if !sending => match self.paper().request() {
+                Ok(request) => {
+                    self.pending = None;
+                    self.review = request;
+                    self.page = Page::Review;
+                    self.scroll = 0;
+                    self.note = "Enter to submit · Esc to edit".into();
+                }
+                Err(err) => self.note = err.into(),
+            },
+            (Page::ReviewButton, _) => {}
             (Page::Talk, _) => return None,
             (Page::Edit(3), code) => match code {
                 K::Left => self.access = (self.access + 2) % 3,
@@ -520,8 +492,15 @@ mod tests {
     fn press(t: &mut Tower, k: K) {
         t.key(KeyEvent::new(k, KeyModifiers::NONE), false);
     }
-    fn control(t: &mut Tower, c: char) {
-        t.key(KeyEvent::new(K::Char(c), KeyModifiers::CONTROL), false);
+    fn review(t: &mut Tower) {
+        for _ in 0..5 {
+            if t.page == Page::ReviewButton {
+                break;
+            }
+            press(t, K::Tab);
+        }
+        assert!(t.page == Page::ReviewButton);
+        press(t, K::Enter);
     }
     fn proposal(t: &Tower) -> Message {
         let tag = &t.pending.as_ref().unwrap().tag;
@@ -557,51 +536,21 @@ mod tests {
     }
 
     #[test]
-    fn main_entry_preserves_chat_and_never_retries_uncertain_delivery() {
+    fn review_requires_confirmation_and_never_retries_uncertain_delivery() {
         let (tx, mut commands) = tokio::sync::mpsc::channel(1);
         let mut chat = Chat::open(Session {
             name: "rowan".into(),
             uid: "rowan-uid".into(),
             label: String::new(),
             invalidate: None,
-            capabilities: Capabilities {
-                reset: true,
-                ..Default::default()
-            },
-            tx,
-            rx: mpsc::channel().1,
-        });
-        chat.ready = true;
-        chat.pending = false;
-        chat.threads.push("Main".into());
-        chat.lines.push(Message::new(Author::You, "private main"));
-        chat.draft = "ask later".into();
-        chat.open_desk("context", "ns");
-        assert!(chat.is_tower());
-        assert!(chat.lines.is_empty());
-        assert!(chat.draft.is_empty());
-        chat.paste("ask about a reviewer\nwith no grants");
-        assert_eq!(chat.draft, "ask about a reviewer\nwith no grants");
-        assert!(commands.try_recv().is_err());
-        assert!(!chat.key(KeyEvent::new(K::Esc, KeyModifiers::NONE)));
-        assert!(!chat.is_tower() && chat.capabilities.reset);
-        assert_eq!(chat.draft, "ask later");
-        assert_eq!(chat.lines[0].text, "private main");
-        let (tx, mut commands) = tokio::sync::mpsc::channel(1);
-        let mut desk = Chat::open(Session {
-            name: chat.name.clone(),
-            uid: chat.uid.clone(),
-            label: String::new(),
-            invalidate: None,
             capabilities: Capabilities::default(),
             tx,
             rx: mpsc::channel().1,
         });
-        desk.tower = Some(new());
-        desk.ready = true;
-        desk.pending = false;
-        desk.threads.push("independent".into());
-        chat.enter_desk(desk);
+        chat.tower = Some(new());
+        chat.ready = true;
+        chat.pending = false;
+        chat.threads.push("independent".into());
         let tab = KeyEvent::new(K::Tab, KeyModifiers::NONE);
         chat.key(tab);
         chat.paste("owl\n");
@@ -614,13 +563,21 @@ mod tests {
             "Review 猫\nKeep private"
         );
         let t = chat.tower.as_mut().unwrap();
-        control(t, 'r');
+        review(t);
         assert_eq!(t.review["access"], "operator");
         assert_eq!(t.review["capabilities"], json!(["message.send"]));
         press(t, K::Esc);
         assert!(commands.try_recv().is_err());
-        control(t, 'r');
-        chat.key(KeyEvent::new(K::Enter, KeyModifiers::NONE));
+        assert!(t.review.is_null());
+        let enter = KeyEvent::new(K::Enter, KeyModifiers::NONE);
+        chat.key(enter);
+        assert!(chat.tower.as_ref().unwrap().page == Page::Review);
+        chat.key(KeyEvent {
+            kind: crossterm::event::KeyEventKind::Repeat,
+            ..enter
+        });
+        assert!(commands.try_recv().is_err());
+        chat.key(enter);
         assert!(matches!(commands.try_recv(), Ok(Action::Send(_, _))));
         chat.tick();
         let t = chat.tower.as_ref().unwrap();
@@ -757,17 +714,17 @@ mod tests {
                     && text.contains("Agent name")
                     && text.contains("rowan")
             );
-            assert!(text.contains("Tab field") && text.contains("^G chat"));
+            assert!(text.contains("Tab") && text.contains("[Review]"));
             assert_eq!(text.contains("•ω•"), w >= 88 && h >= 28);
             assert_eq!(text.contains("ROWAN"), w >= 88 && h >= 28);
-            for title in ["Agent name", "Capabilities", "Instructions", "^G  Chat"] {
+            for title in ["Agent name", "Capabilities", "Instructions", " Chat "] {
                 let x = text[..text.find(title).unwrap()].chars().count() % usize::from(w);
-                assert_eq!(x < usize::from(w) / 2, title != "^G  Chat");
+                assert_eq!(x < usize::from(w) / 2, title != " Chat ");
             }
         }
         let t = chat.tower.as_mut().unwrap();
         t.fields = ["bird".into(), String::new(), "Review docs".into()];
-        control(t, 'r');
+        review(t);
         updates
             .send(Update::Threads(vec!["independent".into()]))
             .unwrap();
@@ -857,36 +814,45 @@ mod tests {
     }
 
     #[test]
-    fn tab_wraps_inside_paperwork_and_ctrl_g_returns_to_chat() {
+    fn tab_and_backtab_cycle_chat_paperwork_and_review() {
         let mut t = new();
         t.prompt("reviewer");
         t.accepted(21);
-        for index in [0, 1, 2, 3, 0, 1, 2] {
+        for index in 0..4 {
             press(&mut t, K::Tab);
             assert!(t.page == Page::Edit(index));
         }
-        for c in "Write notes".chars() {
-            press(&mut t, K::Char(c));
+        press(&mut t, K::Tab);
+        assert!(t.page == Page::ReviewButton);
+        press(&mut t, K::Tab);
+        assert!(t.page == Page::Talk);
+        t.key(KeyEvent::new(K::Tab, KeyModifiers::SHIFT), false);
+        assert!(t.page == Page::ReviewButton);
+        press(&mut t, K::Enter);
+        assert!(t.page == Page::ReviewButton && t.review.is_null());
+        for index in (0..4).rev() {
+            press(&mut t, K::BackTab);
+            assert!(t.page == Page::Edit(index));
+            if index == 2 {
+                for c in "Write notes".chars() {
+                    press(&mut t, K::Char(c));
+                }
+            }
         }
+        press(&mut t, K::BackTab);
+        assert!(t.page == Page::Talk);
         let reply = proposal(&t);
         t.receive(&[reply]);
         assert_eq!(t.fields[0], "owl");
         assert_eq!(t.fields[2], "Write notes");
-        control(&mut t, 'g');
-        assert!(t.page == Page::Talk);
-        press(&mut t, K::Tab);
-        press(&mut t, K::Tab);
-        assert!(t.page == Page::Edit(1));
-        control(&mut t, 'r');
+        review(&mut t);
         assert!(t.page == Page::Review);
-        press(&mut t, K::Tab);
+        press(&mut t, K::Esc);
         assert!(t.review.is_null());
+        press(&mut t, K::Tab);
+        press(&mut t, K::Tab);
         press(&mut t, K::Char('2'));
-        control(&mut t, 'g');
-        assert!(t.page == Page::Talk);
-        control(&mut t, 'r');
+        review(&mut t);
         assert_eq!(t.review["name"], "owl2");
-        control(&mut t, 'g');
-        assert!(t.page == Page::Talk && t.review.is_null());
     }
 }

@@ -20,7 +20,6 @@ pub struct Target {
 #[derive(Default, Clone, Copy)]
 struct Capabilities {
     create: bool,
-    reset: bool,
     switch: bool,
 }
 /// A plugin may also use fleet events to invalidate a cached transcript.
@@ -47,9 +46,6 @@ pub struct Session {
     rx: mpsc::Receiver<Update>,
 }
 impl Session {
-    pub fn inbox(target: Target) -> Self {
-        Self::start(target, mailbox::Inbox(None))
-    }
     fn start(target: Target, backend: impl Backend) -> Self {
         let (tx, commands) = tokio::sync::mpsc::channel(1);
         let (updates, rx) = mpsc::channel();
@@ -79,15 +75,12 @@ impl Session {
 
 enum Action {
     Start(String),
-    Reset,
     Read(String),
     Send(String, String),
 }
 enum Update {
     Waking,
     Created(String),
-    Reset,
-    Rejected(&'static str),
     Threads(Vec<String>),
     History(Thread),
     Changed(String),
