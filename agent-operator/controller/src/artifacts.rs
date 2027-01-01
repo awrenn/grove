@@ -28,7 +28,13 @@ pub fn mail(db: &Store, agent: &str, high: i64) -> Result<Value> {
     }
     Ok(input)
 }
-fn acknowledge(db: &Store, agent: &str, run: &str, high: i64, ack: &Value) -> Result<usize> {
+pub(crate) fn acknowledge(
+    db: &Store,
+    agent: &str,
+    run: &str,
+    high: i64,
+    ack: &Value,
+) -> Result<usize> {
     if let Some(letter) = db::letter(db, agent, high)? {
         let thread = ack["thread"].as_str().context("missing conversation")?;
         ensure!(
@@ -37,7 +43,19 @@ fn acknowledge(db: &Store, agent: &str, run: &str, high: i64, ack: &Value) -> Re
                 && letter.thread.as_deref().is_none_or(|t| t == thread),
             "wrong conversation"
         );
-        db.connection().execute("INSERT INTO human_threads(agent,human,thread) VALUES(?,?,?) ON CONFLICT(agent,human) DO NOTHING",params![agent,letter.human,thread])?;
+        let bound = if let Some(key) = letter.conversation {
+            db.connection().execute(
+                "UPDATE human_conversations SET thread=?1
+                WHERE agent=?2 AND human=?3 AND conversation=?4 AND (thread IS NULL OR thread=?1)
+                AND NOT EXISTS(SELECT 1 FROM human_threads WHERE thread=?1)",
+                params![thread, agent, letter.human, key],
+            )?
+        } else {
+            db.connection().execute("INSERT INTO human_threads(agent,human,thread)
+                SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM human_conversations WHERE thread=?3)
+                ON CONFLICT(agent,human) DO UPDATE SET thread=excluded.thread WHERE thread=excluded.thread",params![agent,letter.human,thread])?
+        };
+        ensure!(bound == 1, "wrong conversation");
         return db::accepted(db, agent, run, high);
     }
     Ok(0)

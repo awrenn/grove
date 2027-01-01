@@ -379,6 +379,16 @@ impl Store {
 
     /// Human identity is supplied by the authenticated transport only.
     pub fn human_send(&mut self, human: &str, agent: &str, body: &str) -> Result<i64> {
+        self.send_in(human, agent, body, None)
+    }
+
+    pub fn send_in(
+        &mut self,
+        human: &str,
+        agent: &str,
+        body: &str,
+        conversation: Option<&str>,
+    ) -> Result<i64> {
         if !human.starts_with("human:")
             || agent.starts_with("human:")
             || body.trim().is_empty()
@@ -387,11 +397,18 @@ impl Store {
             return Err(Error::Denied);
         }
         let tx = self.db.transaction_with_behavior(Immediate)?;
-        let parent:Option<(i64,i64)>=tx.query_row("SELECT coalesce(root,id),id FROM messages WHERE
+        let parent: Option<(i64, i64)> = if let Some(key) = conversation {
+            tx.query_row("SELECT c.root,m.id FROM human_conversations c JOIN messages m
+                ON coalesce(m.root,m.id)=c.root WHERE c.agent=?1 AND c.human=?2 AND c.conversation=?3
+                ORDER BY m.id DESC LIMIT 1",params![agent,human,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+        } else {
+            tx.query_row("SELECT coalesce(root,id),id FROM messages WHERE
             ((source=?1 AND destination=?2) OR (source=?2 AND destination=?1))
             AND coalesce(root,id)>coalesce((SELECT cutoff FROM conversation_starts WHERE human=?1 AND agent=?2),0)
+            AND NOT EXISTS(SELECT 1 FROM human_conversations c WHERE c.root=coalesce(messages.root,messages.id))
             ORDER BY id DESC LIMIT 1",
-            params![human,agent],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            params![human,agent],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+        };
         let (root, reply) = parent.unzip();
         let (id, sent_at) = tx.query_row(
             "INSERT INTO messages(source,destination,root,reply_to,subject,body,hops)
@@ -399,6 +416,12 @@ impl Store {
             params![human, agent, root, reply, body],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        if let Some(key) = conversation.filter(|_| root.is_none()) {
+            tx.execute(
+                "INSERT INTO human_conversations(agent,human,conversation,root) VALUES(?,?,?,?)",
+                params![agent, human, key, id],
+            )?;
+        }
         tx.commit()?;
         self.record(Activity::Unread(1));
         (self.publish)(Fact::Message {
@@ -416,17 +439,32 @@ impl Store {
         agent: &str,
         after: i64,
     ) -> Result<Vec<(Header, String)>> {
+        self.conversation_in(human, agent, after, None)
+    }
+
+    pub fn conversation_in(
+        &mut self,
+        human: &str,
+        agent: &str,
+        after: i64,
+        conversation: Option<&str>,
+    ) -> Result<Vec<(Header, String)>> {
         if !human.starts_with("human:") || agent.starts_with("human:") {
             return Err(Error::Denied);
         }
         let tx = self.db.transaction_with_behavior(Immediate)?;
         let page = {
-            let mut stmt=tx.prepare("SELECT id,coalesce(root,id),source,destination,subject,sent_at,
+            let scope = if conversation.is_some() {
+                "coalesce(root,id)=(SELECT root FROM human_conversations WHERE human=?1 AND agent=?2 AND conversation=?4)"
+            } else {
+                "?4 IS NULL AND coalesce(root,id)>coalesce((SELECT cutoff FROM conversation_starts WHERE human=?1 AND agent=?2),0)
+                AND NOT EXISTS(SELECT 1 FROM human_conversations c WHERE c.root=coalesce(messages.root,messages.id))"
+            };
+            let mut stmt=tx.prepare(&format!("SELECT id,coalesce(root,id),source,destination,subject,sent_at,
                 destination=?1 AND r.message IS NULL,reply_to,hops,body FROM messages LEFT JOIN receipts r ON r.message=id
                 WHERE ((source=?1 AND destination=?2) OR (source=?2 AND destination=?1)) AND id>?3
-                AND coalesce(root,id)>coalesce((SELECT cutoff FROM conversation_starts WHERE human=?1 AND agent=?2),0)
-                ORDER BY id LIMIT 50")?;
-            let rows = stmt.query_map(params![human, agent, after], |r| {
+                AND {scope} ORDER BY id LIMIT 50"))?;
+            let rows = stmt.query_map(params![human, agent, after, conversation], |r| {
                 Ok((header(r)?, r.get(9)?))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?

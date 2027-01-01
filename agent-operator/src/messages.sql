@@ -23,3 +23,14 @@ CREATE TABLE IF NOT EXISTS receipts (
     reader_run TEXT REFERENCES runs(uid),
     read_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT;
+
+-- Clients can open independent conversations without advancing the Main cutoff.
+-- A conversation is allocated atomically with its first human message.
+CREATE TABLE IF NOT EXISTS human_conversations (
+    agent TEXT NOT NULL,
+    human TEXT NOT NULL,
+    conversation TEXT NOT NULL,
+    root INTEGER NOT NULL UNIQUE REFERENCES messages(id),
+    thread TEXT UNIQUE,
+    PRIMARY KEY(agent, human, conversation)
+) STRICT;

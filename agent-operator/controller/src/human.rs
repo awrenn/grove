@@ -125,6 +125,7 @@ fn acceptor(db: &Connection) -> Result<TlsAcceptor> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    conversation: Option<String>,
     name: String,
     uid: String,
     after: i64,
@@ -148,7 +149,7 @@ fn reset_main(db: &Connection, human: &str, agent: &str, after: i64, cutoff: i64
         "SELECT coalesce(max(id),?3),count(*) FILTER(WHERE source=?1 AND r.message IS NULL)>0
          FROM messages LEFT JOIN receipts r ON r.message=id
          WHERE ((source=?1 AND destination=?2) OR (source=?2 AND destination=?1))
-           AND coalesce(root,id)>?3",
+           AND coalesce(root,id)>?3 AND NOT EXISTS(SELECT 1 FROM human_conversations c WHERE c.root=coalesce(messages.root,messages.id))",
         params![human, agent, cutoff],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -193,11 +194,20 @@ async fn dispatch(app: &App, id: &str, req: Request) -> Result<Value> {
     let mut db = app.db.lock().await;
     ensure!(principal(db.connection(), id)? == human, "revoked");
     let enabled = a.enabled() && a.caps().is_ok();
-    let cutoff: i64 = db.connection().query_row(
-        "SELECT coalesce(max(cutoff),0) FROM conversation_starts WHERE human=? AND agent=?",
-        params![human, req.uid],
-        |r| r.get(0),
-    )?;
+    let conversation = req.conversation.as_deref();
+    let cutoff = if let Some(key) = conversation {
+        ensure!(
+            !req.reset && key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid conversation"
+        );
+        0i64
+    } else {
+        db.connection().query_row(
+            "SELECT coalesce(max(cutoff),0) FROM conversation_starts WHERE human=? AND agent=?",
+            params![human, req.uid],
+            |r| r.get(0),
+        )?
+    };
     if (req.reset || req.body.is_some()) && req.cutoff != cutoff {
         return Ok(json!({"error":"changed"}));
     }
@@ -209,10 +219,10 @@ async fn dispatch(app: &App, id: &str, req: Request) -> Result<Value> {
         if !enabled {
             return Ok(json!({"error":"suspended"}));
         }
-        let sent = db.human_send(&human, &req.uid, &text)?;
+        let sent = db.send_in(&human, &req.uid, &text, conversation)?;
         return Ok(json!({"sent":sent}));
     }
-    let page = db.conversation(&human, &req.uid, req.after)?;
+    let page = db.conversation_in(&human, &req.uid, req.after, conversation)?;
     Ok(
         json!({"human":human,"enabled":enabled,"messages":page,"cutoff":cutoff,"temporaryChildren":app.inventory.temporary_children(&req.uid)}),
     )
@@ -766,6 +776,89 @@ mod tests {
     fn allow_mail(app: &App) {
         app.policy.binding_event(Some(Applied(serde_json::from_value(json!({"metadata":{"name":"mail"},"spec":{"subjects":[{"user":"alice"},{"user":"bob"}],"role":"user","selector":{"matchLabels":{}}}})).unwrap())));
     }
+    #[tokio::test]
+    async fn independent_conversations_isolate_history_receipts_and_runtime_threads() -> Result<()>
+    {
+        let (app, _, token) = crate::tests::fixture().await;
+        allow_mail(&app);
+        let (alice, _) = enroll(app.db.lock().await.connection(), "alice")?;
+        let (bob, _) = enroll(app.db.lock().await.connection(), "bob")?;
+        let main = json!({"name":"shepherd","uid":app.root,"after":0});
+        let mut side = main.clone();
+        side["conversation"] = json!("a".repeat(32));
+        let mut second = side.clone();
+        second["conversation"] = json!("b".repeat(32));
+        for (i, read) in [&main, &side, &second, &side, &main]
+            .into_iter()
+            .enumerate()
+        {
+            let mut send = read.clone();
+            send["body"] = json!(format!("question {i}"));
+            let id = request(&app, alice.clone(), send).await?["sent"]
+                .as_i64()
+                .unwrap();
+            assert_eq!(id, i as i64 + 1);
+            let db = app.db.lock().await;
+            let launch = crate::artifacts::mail(&db, &app.root, id)?;
+            assert_eq!(launch["source"], "human:alice");
+            let thread = ["main", "side", "second", "side", "main"][i];
+            if i < 3 {
+                assert!(launch["thread"].is_null());
+            } else {
+                assert_eq!(launch["thread"], thread);
+            }
+            if i == 1 {
+                assert!(crate::artifacts::acknowledge(
+                    &db,
+                    &app.root,
+                    "root",
+                    id,
+                    &json!({"thread":"main"})
+                )
+                .is_err());
+            }
+            crate::artifacts::acknowledge(&db, &app.root, "root", id, &json!({"thread":thread}))?;
+        }
+        assert_eq!(
+            request(&app, bob, side.clone()).await?["messages"],
+            json!([])
+        );
+        crate::api::dispatch(
+            &app,
+            &token,
+            json!({"action":"reply","message":4,"body":"side reply"}),
+        )
+        .await?;
+        let history = request(&app, alice.clone(), main.clone()).await?;
+        assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(history["messages"][1][0]["thread"], 1);
+        let mut reset = main.clone();
+        reset["reset"] = json!(true);
+        reset["after"] = json!(5);
+        assert_eq!(request(&app, alice.clone(), reset).await?["reset"], true);
+        assert_eq!(
+            request(&app, alice.clone(), main).await?["messages"],
+            json!([])
+        );
+        let page = request(&app, alice.clone(), side.clone()).await?;
+        assert_eq!(page["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(page["messages"][2][0]["thread"], 2);
+        assert_eq!(page["messages"][2][0]["unread"], true);
+        assert_eq!(page["messages"][2][1], "side reply");
+        assert_eq!(
+            request(&app, alice.clone(), second).await?["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        side["after"] = json!(4);
+        let page = request(&app, alice, side).await?;
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(page["messages"][0][0]["unread"], false);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn reset_is_scoped_and_late_replies_stay_in_the_old_thread() -> Result<()> {
         let (app, _, token) = crate::tests::fixture().await;

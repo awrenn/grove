@@ -163,6 +163,7 @@ pub fn pending(db: &Store, agent: &str, now: i64) -> Result<Option<(i64, u8)>> {
 }
 
 pub struct Letter {
+    pub conversation: Option<String>,
     pub human: String,
     pub body: String,
     pub thread: Option<String>,
@@ -171,7 +172,9 @@ pub fn letter(db: &Store, agent: &str, id: i64) -> Result<Option<Letter>> {
     Ok(db
         .connection()
         .query_row(
-            "SELECT source,body,t.thread FROM messages m LEFT JOIN human_threads t
+            "SELECT source,body,CASE WHEN c.root IS NULL THEN t.thread ELSE c.thread END,c.conversation
+         FROM messages m LEFT JOIN human_conversations c ON c.root=coalesce(m.root,m.id)
+         LEFT JOIN human_threads t
          ON t.agent=m.destination AND t.human=m.source
          WHERE m.id=? AND destination=? AND sender_run IS NULL",
             params![id, agent],
@@ -180,6 +183,7 @@ pub fn letter(db: &Store, agent: &str, id: i64) -> Result<Option<Letter>> {
                     human: r.get(0)?,
                     body: r.get(1)?,
                     thread: r.get(2)?,
+                    conversation: r.get(3)?,
                 })
             },
         )

@@ -125,6 +125,7 @@ fn transfer(db: &mut Connection, changes: &[Transfer]) -> Result<()> {
             ("messages", "destination"),
             ("conversation_starts", "agent"),
             ("human_threads", "agent"),
+            ("human_conversations", "agent"),
             ("wakes", "agent"),
             ("owners", "owner"),
             ("queue_rejections", "agent"),
