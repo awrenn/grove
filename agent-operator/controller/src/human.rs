@@ -164,10 +164,6 @@ fn reset_main(db: &Connection, human: &str, agent: &str, after: i64, cutoff: i64
          ON CONFLICT(human,agent) DO UPDATE SET cutoff=excluded.cutoff",
         params![human, agent, latest],
     )?;
-    tx.execute(
-        "DELETE FROM human_threads WHERE human=? AND agent=?",
-        params![human, agent],
-    )?;
     tx.commit()?;
     Ok(json!({"reset":true,"cutoff":latest}))
 }
@@ -777,8 +773,7 @@ mod tests {
         app.policy.binding_event(Some(Applied(serde_json::from_value(json!({"metadata":{"name":"mail"},"spec":{"subjects":[{"user":"alice"},{"user":"bob"}],"role":"user","selector":{"matchLabels":{}}}})).unwrap())));
     }
     #[tokio::test]
-    async fn independent_conversations_isolate_history_receipts_and_runtime_threads() -> Result<()>
-    {
+    async fn independent_conversations_isolate_history_receipts_and_wake_keys() -> Result<()> {
         let (app, _, token) = crate::tests::fixture().await;
         allow_mail(&app);
         let (alice, _) = enroll(app.db.lock().await.connection(), "alice")?;
@@ -801,23 +796,13 @@ mod tests {
             let db = app.db.lock().await;
             let launch = crate::artifacts::mail(&db, &app.root, id)?;
             assert_eq!(launch["source"], "human:alice");
-            let thread = ["main", "side", "second", "side", "main"][i];
-            if i < 3 {
-                assert!(launch["thread"].is_null());
-            } else {
-                assert_eq!(launch["thread"], thread);
-            }
-            if i == 1 {
-                assert!(crate::artifacts::acknowledge(
-                    &db,
-                    &app.root,
-                    "root",
-                    id,
-                    &json!({"thread":"main"})
-                )
-                .is_err());
-            }
-            crate::artifacts::acknowledge(&db, &app.root, "root", id, &json!({"thread":thread}))?;
+            assert!(launch.get("thread").is_none());
+            let expected = read
+                .get("conversation")
+                .and_then(Value::as_str)
+                .unwrap_or("main:1");
+            assert_eq!(launch["conversation"], expected);
+            crate::db::accepted(&db, &app.root, "root", id)?;
         }
         assert_eq!(
             request(&app, bob, side.clone()).await?["messages"],
@@ -883,10 +868,6 @@ mod tests {
         );
         {
             let db = app.db.lock().await;
-            db.connection().execute(
-                "INSERT INTO human_threads VALUES(?1,'human:alice','a'),(?1,'human:bob','b')",
-                [&app.root],
-            )?;
             crate::db::accepted(&db, &app.root, "root", 1)?;
         }
         assert_eq!(request(&app, alice.clone(), reset).await?["reset"], true);
@@ -920,16 +901,17 @@ mod tests {
         assert_eq!(page["messages"].as_array().unwrap().len(), 1);
         assert_eq!(page["messages"][0][0]["thread"], id);
         let db = app.db.lock().await;
-        assert!(crate::db::letter(&db, &app.root, id)?
-            .unwrap()
-            .thread
-            .is_none());
         assert_eq!(
-            crate::db::letter(&db, &app.root, 2)?
-                .unwrap()
-                .thread
-                .as_deref(),
-            Some("b")
+            crate::db::letter(&db, &app.root, id)?.unwrap().conversation,
+            format!("main:{id}")
+        );
+        assert_eq!(
+            crate::db::letter(&db, &app.root, 2)?.unwrap().conversation,
+            "main:2"
+        );
+        assert_eq!(
+            crate::db::letter(&db, &app.root, 1)?.unwrap().conversation,
+            "main:1"
         );
         assert_eq!(crate::db::letter(&db, &app.root, 1)?.unwrap().body, "old");
         Ok(())

@@ -250,7 +250,7 @@ The [adapter](controller/src/runtime.rs) binds separate per-run OpenShell provid
 | `launch` | Claim the instructions and optional wake once the instance is bound. When binding is pending the operator waits up to four seconds for a committed OpenShell binding, rechecks the credential and instance, and otherwise returns `starting` for retry. |
 | `events` | Receive an SSE delivery ID, including outstanding offers on reconnect. |
 | `claim` | Claim the specified delivery once and receive its input. |
-| `accept` | Acknowledge submitted human input and bind the conversation. Peer messages remain unread until explicitly read. |
+| `accept` | Acknowledge submitted human input by message ID. Peer messages remain unread until explicitly read. |
 | `result` | Commit evidence or a final delivery outcome. An identical retry is safe. |
 
 An on-demand workload checks its evidence and publishes a result before exiting. Its exit code determines success. A persistent workload submits a final receipt for each accepted invocation. A missing or replaced process puts unresolved work in `Unknown`. Provisioning and cleanup retry with backoff. Never automatically replay an ambiguous claim.
@@ -303,8 +303,8 @@ Clients use a Kubernetes port-forward to operator loopback port 9100 with mutual
 
 - Read with `{"name":"reviewer","uid":"<agent UID>","after":0}`. The response contains human, enabled and messages. Each message is a pair of header and body. Reading acknowledges returned incoming messages. Continue after the last ID for pages of 50.
 - Add a nonempty body of up to 32768 bytes to send. The response contains the committed ID in sent. A send starts or continues the human and agent pair’s thread. Human sends are delivered individually in order. The operator passes the body to a waking task over its private launch stream.
-- For an independent conversation include the same `conversation` value on reads and sends. Generate a random 32-character hexadecimal string per conversation. The operator scopes it to the authenticated human and agent UID, and stores the root on first send. Each conversation gets its own runtime thread. Omission selects Main. Only Main supports reset.
-- Each read returns a `cutoff` for the current conversation. Include it on subsequent writes (default zero). To start fresh send `reset: true` with the selected name, UID, current cutoff and last displayed ID in `after`, omitting the body. The operator checks that history is current and pending human messages have been acknowledged. It atomically advances the cutoff and removes only this pair’s Main runtime thread binding. The next send creates a new root. Late replies stay with their original root.
+- For an independent conversation include the same `conversation` value on reads and sends. Generate a random 32-character hexadecimal string per conversation. The operator scopes it to the authenticated human and agent UID, and stores the root on first send. The harness receives this key alongside the authenticated sender and manages its own runtime state. Omission selects Main. Only Main supports reset.
+- Each read returns a `cutoff` for the current conversation. Include it on subsequent writes (default zero). To start fresh send `reset: true` with the selected name, UID, current cutoff and last displayed ID in `after`, omitting the body. The operator checks that history is current and pending human messages have been acknowledged. It advances the cutoff for this pair. The next Main send creates a new root and a fresh conversation key. Late replies stay with their original root.
 - Every enrolled human may contact every enabled valid agent. An agent can reply to an incoming human message ID. Initiating agent conversations and replying to another agent require message.send. Live access requires a separate gateway grant. Message event metadata includes the human ID.
 
 ### Telemetry and mutation load tests

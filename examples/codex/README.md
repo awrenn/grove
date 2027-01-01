@@ -2,6 +2,10 @@
 
 This optional agent image runs one Codex app-server per Grove sandbox. It supports one-shot tasks and persistent inbox deliveries. It uses the [Grove workload protocol](../../docs/contracts.md) and discovers the paired tools through MCP. No multiplayer plugin is required.
 
+## Mailbox conversations
+
+The harness maps the authenticated sender and opaque Grove conversation key to a Codex thread in `$CODEX_HOME/grove-conversations.sqlite`. Keep this database with the agent’s private Codex sessions when backing up or restoring its home. A fresh key starts a new thread. Follow-ups steer an active turn or resume the saved thread, including after a restart. Direct app-server clients manage their own threads.
+
 ## Scheduled threads
 
 Every schedule tick starts a fresh ephemeral Codex thread. When a compatible chat runtime is awake, the same app server runs the task alongside chat. Each thread gets its own MCP selection, prompt, tool evidence and result. Cancellation targets the scheduled turn, and the harness unsubscribes after completion. Threads share the agent home and memory. Save anything needed for the next tick in memory.

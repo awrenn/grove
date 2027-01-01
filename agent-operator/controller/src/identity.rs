@@ -124,7 +124,6 @@ fn transfer(db: &mut Connection, changes: &[Transfer]) -> Result<()> {
             ("messages", "source"),
             ("messages", "destination"),
             ("conversation_starts", "agent"),
-            ("human_threads", "agent"),
             ("human_conversations", "agent"),
             ("wakes", "agent"),
             ("owners", "owner"),
@@ -231,7 +230,7 @@ mod tests {
         )?;
         c.execute("INSERT INTO messages(source,destination,subject,body,hops) VALUES('human:alice',?1,'test',?1,0)",[&old])?;
         c.execute(
-            "INSERT INTO human_threads(agent,human,thread) VALUES(?,'alice','main')",
+            "INSERT INTO human_conversations(agent,human,conversation,root) VALUES(?,'human:alice','side',1)",
             [&old],
         )?;
         let change = Transfer {
@@ -259,7 +258,7 @@ mod tests {
         );
         assert_eq!(
             result.query_row(
-                "SELECT agent FROM human_threads WHERE thread='main'",
+                "SELECT agent FROM human_conversations WHERE root=1",
                 [],
                 |r| r.get::<_, String>(0)
             )?,

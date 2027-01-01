@@ -61,7 +61,7 @@ class Fixture(BaseHTTPRequestHandler):
     def respond(self, req):
         last = req["input"][-1]
         if last["type"] == "message":
-            label = next(k for k in ("CHAT", "AGAIN", "DAILY", "WEEKLY") if k in json.dumps(last))
+            label = next(k for k in ("CHAT", "AGAIN", "DAILY", "WEEKLY", "RESTARTED") if k in json.dumps(last))
             self.server.catalogs[label] = sorted(
                 f["name"] for t in req["tools"] for f in t.get("tools", [])
                 if f["name"] in ("alpha", "beta")
@@ -147,7 +147,8 @@ default_tools_approval_mode = "approve"
 
         reports = self.enterContext(patch.object(harness, "runtime"))
         chat, worker = connect(), connect()
-        chat.submit({"source": "human"}, "CHAT")
+        item = {"source": "human", "conversation": "main:1"}
+        chat.submit(item, "CHAT")
         original, = chat.active
         self.assertTrue(server.started.wait(15))
         threads = {original}
@@ -182,8 +183,27 @@ default_tools_approval_mode = "approve"
         while worker.busy_threads:
             worker.handle(worker.events.popleft() if worker.events else worker.receive(), [])
         reports.assert_called_with("status", launch, readyServices=[], activity="Idle")
-        chat.submit({"thread": original}, "AGAIN")
+        chat.submit(item, "AGAIN")
+        self.assertIn(original, chat.active)
         drain(chat)
         self.assertEqual(chat.answer, "answer AGAIN")
         for label in ("CHAT", "AGAIN"):
             self.assertEqual(server.catalogs[label], ["alpha", "beta"])
+
+        chat.ws.close()
+        worker.ws.close()
+        proc.terminate()
+        proc.wait(timeout=10)
+        proc = self.enterContext(subprocess.Popen(cmd, cwd=home))
+        self.addCleanup(proc.kill)
+        resumed = connect()
+        resumed.submit(item, "RESTARTED")
+        self.assertIn(original, resumed.active)
+        drain(resumed)
+        self.assertEqual(resumed.answer, "answer RESTARTED")
+        history = resumed.request("thread/read", threadId=original, includeTurns=True)
+        transcript = json.dumps(history["thread"]["turns"])
+        for label in ("CHAT", "AGAIN", "RESTARTED"):
+            self.assertIn("answer " + label, transcript)
+        for label in ("DAILY", "WEEKLY"):
+            self.assertNotIn("answer " + label, transcript)

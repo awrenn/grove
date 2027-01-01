@@ -65,8 +65,6 @@ pub fn open(path: impl AsRef<Path>, root: &str) -> Result<Store> {
  CREATE INDEX IF NOT EXISTS by_runtime ON deliveries(run,phase);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at INTEGER DEFAULT(unixepoch()),actor TEXT,run TEXT,action TEXT,target TEXT);
  CREATE TABLE IF NOT EXISTS seeds(key TEXT PRIMARY KEY, docs TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS human_threads(agent TEXT NOT NULL,human TEXT NOT NULL,thread TEXT NOT NULL UNIQUE,
- PRIMARY KEY(agent,human));
  CREATE TABLE IF NOT EXISTS wakes(agent TEXT PRIMARY KEY, high INTEGER NOT NULL,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS provenance(run TEXT PRIMARY KEY REFERENCES runs(uid),trigger TEXT NOT NULL,
  admitted INTEGER NOT NULL DEFAULT(unixepoch()),schedule TEXT);
@@ -163,27 +161,23 @@ pub fn pending(db: &Store, agent: &str, now: i64) -> Result<Option<(i64, u8)>> {
 }
 
 pub struct Letter {
-    pub conversation: Option<String>,
+    pub conversation: String,
     pub human: String,
     pub body: String,
-    pub thread: Option<String>,
 }
 pub fn letter(db: &Store, agent: &str, id: i64) -> Result<Option<Letter>> {
     Ok(db
         .connection()
         .query_row(
-            "SELECT source,body,CASE WHEN c.root IS NULL THEN t.thread ELSE c.thread END,c.conversation
+            "SELECT source,body,coalesce(c.conversation,'main:' || coalesce(m.root,m.id))
          FROM messages m LEFT JOIN human_conversations c ON c.root=coalesce(m.root,m.id)
-         LEFT JOIN human_threads t
-         ON t.agent=m.destination AND t.human=m.source
          WHERE m.id=? AND destination=? AND sender_run IS NULL",
             params![id, agent],
             |r| {
                 Ok(Letter {
                     human: r.get(0)?,
                     body: r.get(1)?,
-                    thread: r.get(2)?,
-                    conversation: r.get(3)?,
+                    conversation: r.get(2)?,
                 })
             },
         )

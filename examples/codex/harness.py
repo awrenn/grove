@@ -9,6 +9,7 @@ import queue
 import re
 import select
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -243,8 +244,41 @@ class Session:
         runtime("result", self.launch, id=task["id"], success=failure is None,
                 answer=task["answer"], failure=failure)
 
+    def conversation_thread(self, item, args):
+        if "source" not in item:
+            return self.request("thread/start", ephemeral=True, **args)["thread"]["id"]
+        key = (item["source"], item["conversation"])
+        if not all(isinstance(k, str) and k for k in key):
+            raise ValueError("Missing human conversation")
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        with closing(sqlite3.connect(home / "grove-conversations.sqlite")) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS conversations(
+                source TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT UNIQUE NOT NULL,
+                PRIMARY KEY(source, conversation))""")
+            # Serialize first use within this agent home, including across restarts.
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT thread FROM conversations WHERE source=? AND conversation=?", key
+            ).fetchone()
+            if row is None:
+                thread = self.request("thread/start", ephemeral=False, **args)["thread"]["id"]
+                db.execute("INSERT INTO conversations VALUES(?,?,?)", (*key, thread))
+                return thread
+        thread, = row
+        if thread not in self.active:
+            result = self.request("thread/resume", threadId=thread, **args)
+            if result["thread"]["id"] != thread:
+                raise ValueError("Wrong thread")
+        return thread
+
     def submit(self, item, prompt):
-        thread = item.get("thread")
+        args = dict(
+            cwd=os.getcwd(),
+            approvalPolicy="never",
+            developerInstructions=self.launch["instructions"],
+        )
+        args["model"] = self.launch["model"]
+        thread = self.conversation_thread(item, args)
         content = [dict(type="text", text=prompt)]
         if thread in self.active:
             tid, items = self.active[thread]
@@ -253,20 +287,6 @@ class Session:
             )
             items.append(item)
         else:
-            args = dict(
-                cwd=os.getcwd(),
-                approvalPolicy="never",
-                developerInstructions=self.launch["instructions"],
-            )
-            args["model"] = self.launch["model"]
-            if thread:
-                result = self.request("thread/resume", threadId=thread, **args)
-                if result["thread"]["id"] != thread:
-                    raise ValueError("Wrong thread")
-            else:
-                thread = self.request(
-                    "thread/start", ephemeral="source" not in item, **args
-                )["thread"]["id"]
             tid = self.request("turn/start", threadId=thread, input=content)["turn"][
                 "id"
             ]
@@ -277,7 +297,6 @@ class Session:
                 self.launch,
                 id=item.get("id"),
                 message=item["message"],
-                thread=thread,
             )
 
     def handle(self, event, calls):

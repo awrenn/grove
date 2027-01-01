@@ -10,6 +10,50 @@ import harness
 
 
 class HarnessTest(unittest.TestCase):
+    def test_conversations_survive_restart_and_isolate_humans_and_homes(self):
+        from tempfile import TemporaryDirectory
+
+        launch = dict(persistent=False, instructions="test", model="fixture")
+        alice = dict(source="human:alice", conversation="main:1", message=1)
+        other = dict(alice, source="human:bob")
+        desk = dict(alice, conversation="d" * 32)
+        threads = iter(["main", "bob", "desk", "reset", "neighbor"])
+        calls = []
+
+        def app(method, **params):
+            calls.append(method)
+            if method == "thread/start":
+                self.assertFalse(params["ephemeral"])
+                return {"thread": {"id": next(threads)}}
+            if method == "thread/resume":
+                return {"thread": {"id": params["threadId"]}}
+            if method == "turn/start":
+                return {"turn": {"id": "turn"}}
+            return {}
+
+        with TemporaryDirectory() as home, TemporaryDirectory() as neighbor, patch.dict(
+            os.environ, CODEX_HOME=home
+        ), patch.object(harness.Session, "request", side_effect=app), patch.object(
+            harness.Session, "send"
+        ), patch.object(harness, "runtime") as report:
+            session = harness.Session(None, launch)
+            for item in (alice, other, desk, dict(alice, conversation="main:9")):
+                session.submit(item, "question")
+            self.assertEqual(set(session.active), {"main", "bob", "desk", "reset"})
+            session.submit(desk, "follow up")
+            self.assertEqual(calls[-1], "turn/steer")
+            restarted = harness.Session(None, launch)
+            restarted.submit(alice, "hello again")
+            self.assertEqual(calls[-2:], ["thread/resume", "turn/start"])
+            self.assertEqual(list(restarted.active), ["main"])
+            restarted.submit(desk, "more")
+            self.assertEqual(list(restarted.active), ["main", "desk"])
+            self.assertTrue(all("thread" not in call.kwargs for call in report.call_args_list))
+            with patch.dict(os.environ, CODEX_HOME=neighbor):
+                separate = harness.Session(None, launch)
+                separate.submit(alice, "same human")
+                self.assertEqual(list(separate.active), ["neighbor"])
+
     def test_schedules_start_fresh_and_keep_chat_separate(self):
         from tempfile import TemporaryDirectory
         import harness as harness
@@ -338,10 +382,12 @@ class HarnessTest(unittest.TestCase):
                     )
                 )
 
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=home))
         with patch.object(harness, "runtime") as request:
             session = harness.Session(Peer(), self.launch)
             request.reset_mock()
-            session.submit(dict(id="delivery", message=42, source="user"), "hello")
+            session.submit(dict(id="delivery", message=42, source="user", conversation="main:42"), "hello")
             session.handle(
                 dict(
                     method="turn/completed",
@@ -353,6 +399,6 @@ class HarnessTest(unittest.TestCase):
             )
         ack, result = request.call_args_list
         self.assertEqual(ack.args[0], "accept")
-        self.assertEqual(ack.kwargs["thread"], "thread")
+        self.assertNotIn("thread", ack.kwargs)
         self.assertEqual(result.args[0], "result")
         self.assertTrue(result.kwargs["success"])

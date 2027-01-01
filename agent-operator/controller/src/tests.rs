@@ -1287,7 +1287,7 @@ async fn persistent_delivery_recovers_and_drains_once() -> Result<()> {
     let db = db::open(&path, &agent)?;
     assert!(artifacts::session(&db, &token, &v).is_err());
     item["op"] = json!("accept");
-    item["thread"] = json!("main");
+    assert_eq!(item["conversation"], format!("main:{message}"));
     artifacts::session(&db, &token, &item)?;
     artifacts::session(&db, &token, &item)?;
     assert!(artifacts::inbox(&db, &agent, &run, instance, true)?);
@@ -2080,7 +2080,7 @@ async fn runtime_stream_scopes_claims_and_rejects_conflicting_results() -> Resul
     b["op"] = json!("result");
     assert_eq!(call(&rt, &b).await?.status(), 403);
     b["op"] = json!("accept");
-    b["thread"] = json!("main");
+    assert_eq!(item["conversation"], format!("main:{message}"));
     assert_eq!(call(&rt, &b).await?.status(), 200);
     b["op"] = json!("result");
     assert_eq!(call(&rt, &b).await?.status(), 200);

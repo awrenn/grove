@@ -31,6 +31,5 @@ CREATE TABLE IF NOT EXISTS human_conversations (
     human TEXT NOT NULL,
     conversation TEXT NOT NULL,
     root INTEGER NOT NULL UNIQUE REFERENCES messages(id),
-    thread TEXT UNIQUE,
     PRIMARY KEY(agent, human, conversation)
 ) STRICT;

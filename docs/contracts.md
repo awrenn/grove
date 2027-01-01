@@ -24,7 +24,9 @@ See the [Rust SDK](../sdk/rust/README.md) and [gateway configuration](wake-gatew
 
 ### Deliveries
 
-Persistent workers subscribe with op events (SSE), claim the offered ID using op claim, and acknowledge submitted input with op accept. Bind the human thread when accepting a human delivery. Report op result for the same delivery with success and evidence. On-demand workers report evidence before exiting and use the process exit status. Avoid replay after an ambiguous claim. See the [controller](../agent-operator/controller/src) for the wire implementation.
+Human input in a launch wake or claimed delivery includes `message`, `source`, `conversation` and `body`. Treat `conversation` as an opaque key scoped to the authenticated source and this agent. The harness owns any mapping to a native session, including persistence across launches. Submit the input before sending `accept` with the message ID and, for a claimed delivery, the delivery ID. Native session IDs stay with the harness. Peer notifications carry only a message ID.
+
+Persistent workers subscribe with op events (SSE), claim the offered ID using op claim, and acknowledge submitted input with op accept. Report op result for the same delivery with success and evidence. On-demand workers report evidence before exiting and use the process exit status. Avoid replay after an ambiguous claim. See the [controller](../agent-operator/controller/src) for the wire implementation.
 
 #### Scheduled invocations
 
