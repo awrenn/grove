@@ -454,7 +454,13 @@ pub(super) fn validate(expected: &Value, live: &Value) -> Result<()> {
             && !live["inference_capable"].as_bool().unwrap_or(false)
             && !paths.is_empty()
             && live["binaries"] == json!(paths)
-            && ["id", "endpoints", "discovery"]
+            // OpenShell omits empty discovery when exporting credential-free profiles.
+            && ((expected.get("discovery").is_some_and(Value::is_object)
+                && expected["discovery"] == live["discovery"])
+                || (expected["credentials"] == json!([])
+                    && expected["discovery"] == json!({"credentials":[]})
+                    && live.get("discovery").is_none()))
+            && ["id", "endpoints"]
                 .iter()
                 .all(|k| !expected[*k].is_null() && expected[*k] == live[*k])
             && credentials(expected)? == credentials(live)?,
@@ -652,6 +658,32 @@ pub(super) fn check_live_owner(row: &Value, live: &Value, expected: &Value) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_can_be_omitted_only_for_credential_free_profiles() {
+        let mut profile = json!({"id":"public-index", "credentials":[],
+            "discovery":{"credentials":[]}, "binaries":[{"path":"/adapter"}],
+            "endpoints":[{"host":"index.example","port":8080}]});
+        let mut live = profile.clone();
+        live["binaries"] = json!(["/adapter"]);
+        live["scope"] = json!("workspace");
+        validate(&profile, &live).unwrap();
+        live.as_object_mut().unwrap().remove("discovery");
+        validate(&profile, &live).unwrap();
+        for (field, value) in [
+            ("discovery", json!({"credentials":["token"]})),
+            ("credentials", json!([{"env_vars":["TOKEN"]}])),
+            ("endpoints", json!([{"host":"other.example","port":8080}])),
+            ("binaries", json!(["/shell"])),
+        ] {
+            let mut changed = live.clone();
+            changed[field] = value;
+            assert!(validate(&profile, &changed).is_err());
+        }
+        profile["credentials"] = json!([{"env_vars":["TOKEN"]}]);
+        live["credentials"] = profile["credentials"].clone();
+        assert!(validate(&profile, &live).is_err());
+    }
 
     #[test]
     fn pooled_owner_requires_effective_landlock_on_last_read() {
