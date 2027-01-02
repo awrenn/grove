@@ -106,6 +106,7 @@ impl Launch {
         }
         let inference = Inference::deployment()?.resolve(a.spec.runtime.as_ref());
         inference.configure_network(&mut settings)?;
+        configure_grants(&granted, &mut settings)?;
         runtime::selected_tools(&granted, &settings)?;
         ensure!(
             settings["image"].as_str().is_some_and(|s| !s.is_empty())

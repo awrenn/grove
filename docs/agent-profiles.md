@@ -63,6 +63,30 @@ present them. When an agent delegates a mutable profile, Grove stores the
 approved expansion on its child to prevent future edits from bypassing the
 delegation check.
 
+## Network grants
+
+An administrator can attach one OpenShell HTTPS endpoint to a custom
+capability in the deployment catalog. Use an exact host, specific executables,
+and the minimum set of paths and HTTP methods.
+
+```yaml
+operator:
+  capabilities:
+    docs.read:
+      network:
+        host: docs.example.org
+        binaries: [/usr/bin/curl]
+        rules:
+          - {method: GET, path: "/reference/**"}
+```
+
+Request `docs.read` in a profile or directly in the agent's capability list.
+Only the agent sandbox receives the rule. Tools, provider credentials and
+deployment-wide routing retain their own policies. Administrators control the
+destination list and must review DNS destinations and redirects. Network rules
+remain in an existing sandbox until it is replaced. Suspend or cycle the agent
+to withdraw access immediately.
+
 The controller tracks reverse links for nested profiles and their agent
 consumers. An edit queues dependent agents, including those waiting for a
 missing profile. Work grows with the affected subtree. A profile shared by

@@ -7,6 +7,22 @@ use std::sync::OnceLock;
 struct ExtensionRule {
     delegable: bool,
     requires_enrollment: bool,
+    /// Operator-owned OpenShell rule, never supplied by an agent.
+    network: Option<AgentNetwork>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentNetwork {
+    binaries: Vec<String>,
+    host: String,
+    rules: Vec<HttpRule>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpRule {
+    method: String,
+    path: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -59,6 +75,66 @@ impl Catalog {
             }
         }
         Ok(this)
+    }
+    pub(super) fn configure_network(
+        &self,
+        grants: &[Cap],
+        settings: &mut serde_json::Value,
+    ) -> Result<()> {
+        use serde_json::json;
+        for &grant in grants {
+            let Extension(id, _) = grant else { continue };
+            let cap = self.name(id);
+            let Some(net) = &self.capabilities[cap].network else {
+                continue;
+            };
+            ensure!(
+                !net.binaries.is_empty()
+                    && net
+                        .binaries
+                        .iter()
+                        .all(|s| s.starts_with('/') && !s.contains('*')),
+                "invalid network binaries for {cap}"
+            );
+            ensure!(
+                !net.rules.is_empty()
+                    && net
+                        .rules
+                        .iter()
+                        .all(|r| matches!(r.method.as_str(), "GET" | "HEAD" | "POST")
+                            && r.path.starts_with('/')),
+                "invalid HTTP rules for {cap}"
+            );
+            let host = &net.host;
+            ensure!(
+                host.contains('.')
+                    && !host.ends_with('.')
+                    && !host.ends_with(".local")
+                    && host.parse::<std::net::IpAddr>().is_err()
+                    && host.bytes().all(|b| b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b == b'.'
+                        || b == b'-'),
+                "invalid public host for {cap}"
+            );
+            let name = key("grant-", cap);
+            let policies = settings["agentNetwork"]
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("missing agent network"))?;
+            ensure!(!policies.contains_key(&name), "duplicate network grant");
+            let rules = net
+                .rules
+                .iter()
+                .map(|r| json!({"allow":{"method":r.method,"path":r.path}}))
+                .collect::<Vec<_>>();
+            let binaries = net
+                .binaries
+                .iter()
+                .map(|p| json!({"path":p}))
+                .collect::<Vec<_>>();
+            policies.insert(name.clone(), json!({"name":name,"binaries":binaries,"endpoints":[{"host":host,"port":443,"protocol":"rest","enforcement":"enforce","rules":rules}]}));
+        }
+        Ok(())
     }
     pub(super) fn known(&self, name: &str) -> bool {
         self.profiles.contains_key(name)
@@ -146,4 +222,33 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_granted_rules_reach_agent_network() -> Result<()> {
+    use serde_json::json;
+    let rule = json!({"network":{"host":"docs.example.org","binaries":["/usr/bin/reader"],"rules":[{"method":"GET","path":"/reference/**"},{"method":"POST","path":"/search"}]}});
+    let c = Catalog::read(&json!({"capabilities":{"docs.read":rule}}).to_string())?;
+    let mut settings = json!({"agentNetwork":{},"toolsPolicy":{}});
+    c.configure_network(&[], &mut settings)?;
+    assert_eq!(settings["agentNetwork"], json!({}));
+    let cap = c.parse("docs.read")?;
+    c.configure_network(&[cap], &mut settings)?;
+    let endpoint = &settings["agentNetwork"][key("grant-", "docs.read")]["endpoints"][0];
+    assert_eq!(endpoint["enforcement"], "enforce");
+    assert_eq!(endpoint["rules"].as_array().unwrap().len(), 2);
+    assert_eq!(endpoint["rules"][1]["allow"]["path"], "/search");
+    assert_eq!(settings["toolsPolicy"], json!({}));
+    for host in ["internal.namespace.svc.cluster.local", "*", "127.0.0.1"] {
+        let bad = Catalog::read(
+            &json!({"capabilities":{"docs.read":rule}})
+                .to_string()
+                .replace("docs.example.org", host),
+        )?;
+        assert!(bad
+            .configure_network(&[cap], &mut json!({"agentNetwork":{}}))
+            .is_err());
+    }
+    Ok(())
 }

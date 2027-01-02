@@ -380,6 +380,9 @@ pub fn label(c: Cap) -> String {
     }
     .into()
 }
+pub(crate) fn configure_grants(grants: &[Cap], settings: &mut serde_json::Value) -> Result<()> {
+    catalog::current().configure_network(grants, settings)
+}
 pub(crate) fn resolve_capabilities(names: &[String]) -> Result<Vec<Cap>> {
     catalog::current().resolve(&[], names, &[])
 }
