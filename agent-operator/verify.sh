@@ -26,4 +26,5 @@ fetch target/z3.zip https://files.pythonhosted.org/packages/f6/e6/98741b086b6e01
 unzip -p target/z3.zip '*/bin/z3' > "$VERUS_Z3_PATH"
 chmod +x "$VERUS_Z3_PATH"
 cargo verus verify --locked --lib
+verus --crate-type lib --edition=2024 ../agent-tui/src/ui/navigation.rs
 (cd ../grove-init && cargo verus verify --locked --lib)

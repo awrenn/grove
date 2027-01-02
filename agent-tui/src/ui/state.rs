@@ -1,5 +1,5 @@
 //! Local navigation preferences only. No transport is opened to restore a selection.
-use super::{Fleet, Page, View};
+use super::{Fleet, Page, View, navigation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -118,20 +118,30 @@ impl State {
         }
         view.selected = saved.selected;
         if view.page == Page::Field {
-            if let Some(agent) = fleet
-                .agent(&view.selected)
-                .filter(|a| a.visible(view.show_suspended))
-            {
-                view.cave = agent.sleeping();
-            }
-        } else if view.page == Page::Runs
-            && !fleet.runs.iter().any(|r| r.uid == view.selected)
-            && let Some(run) = fleet
+            let agent = fleet.agent(&view.selected);
+            view.cave = navigation::restore_cave(
+                view.cave,
+                agent.is_some_and(|a| a.visible(view.show_suspended)),
+                agent.is_some_and(|a| a.sleeping()),
+            );
+        } else if view.page == Page::Runs {
+            let hidden = view.hidden(fleet);
+            let runs: Vec<_> = fleet
                 .runs
                 .iter()
-                .find(|r| Some(&r.agent) == saved.run_agent.as_ref())
-        {
-            view.selected.clone_from(&run.uid);
+                .filter(|r| !hidden.contains(r.agent.as_str()))
+                .collect();
+            let same = |r: &&crate::model::Run| saved.run_agent.as_ref() == Some(&r.agent);
+            let exact = runs
+                .iter()
+                .position(|r| r.uid == view.selected && (saved.run_agent.is_none() || same(r)));
+            let index = navigation::choose_row(
+                runs.len(),
+                exact.unwrap_or(runs.len()),
+                runs.iter().position(same).unwrap_or(runs.len()),
+            );
+            view.selected = runs.get(index).map(|r| r.uid.clone()).unwrap_or_default();
+            return;
         }
         view.step(fleet, 0);
     }

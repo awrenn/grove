@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Build the same pure Rust module the TUI uses. Keep local web startup Node-only.
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -f "$work/navigation.wasm"; rmdir "$work"' EXIT
+rustc --edition=2024 --target wasm32-unknown-unknown --crate-type cdylib \
+  -C opt-level=z -C strip=symbols ../agent-tui/src/ui/navigation.rs \
+  -o "$work/navigation.wasm"
+case ${1:-} in
+  --check) cmp "$work/navigation.wasm" public/navigation.wasm ;;
+  '') cp "$work/navigation.wasm" public/navigation.wasm ;;
+  *) echo 'Usage: build-navigation [--check]' >&2; exit 2 ;;
+esac

@@ -34,7 +34,27 @@ GROVE_ORIGIN=https://web.example.org GROVE_GATEWAY=grove.example.org:443 npm sta
 - Chat (m) opens the agent's Grove mailbox. It requires a chat grant. It does not attach to a Codex app-server thread. Enter sends and Shift+Enter adds a line.
 - Create subagent (w) opens a fresh Wizard Tower conversation. Tab and Shift+Tab cycle between chat and the form. Editing a draft grants no permission to create. Review and explicitly file the application to ask the selected agent to act. A receipt means delivered. Creation requires a matching reply and a visible child with the reported owner and UID.
 - Use s to confirm suspension or resumption. Shift+R starts retirement and requires typing the name. Retirement is permanent.
-- The browser consumes fleet snapshots and deltas, loads history on demand and refreshes only the selected mailbox while waiting for a reply. Drafts and filters live in the current page. Closing chat, losing the session or reloading can discard drafts. Check delivery before repeating an interrupted request.
+- The browser consumes fleet snapshots and deltas, loads history on demand and refreshes only the selected mailbox while waiting for a reply. Search text and drafts live in the current page. Closing chat, losing the session or reloading can discard drafts. Check delivery before repeating an interrupted request.
+
+## Returning to Grove
+
+The browser saves navigation in local storage per site and signed-in account. It remembers the page, agent and run IDs, folded branches, visibility of suspended agents, cave, scroll offsets, mobile details and whether regular chat was open. Preferences survive sign-out. Clear site data to remove them on a shared device. If browser storage is unavailable, Grove still works without persistent navigation.
+
+On reload, the client waits for a fresh fleet snapshot. Field follows the selected agent between the meadow and the cave. Runs checks the current history page and falls back to another run for the same agent when possible. Regular chat reopens only for the same visible, enabled agent and reads the mailbox again with the current session. The navigation record excludes credentials, messages, drafts, search text and Wizard Tower forms.
+
+## Shared navigation rules
+
+The TUI compiles [the selection policy](../agent-tui/src/ui/navigation.rs) natively. The web client calls the same Rust functions through `public/navigation.wasm`. Both clients resolve visible IDs locally before choosing a row. Each client manages its own data, input, rendering and persistence. Verus checks the selection bounds, fallback order and cave decision on the Rust source. The browser tests cover the Wasm interface separately.
+
+The Wasm asset ships with the web app. To rebuild it from `agent-web` with the same compiler as CI, use the following commands.
+
+```sh
+rustup target add wasm32-unknown-unknown --toolchain 1.92.0
+RUSTUP_TOOLCHAIN=1.92.0 ./build-navigation
+RUSTUP_TOOLCHAIN=1.92.0 ./build-navigation --check
+```
+
+Run `make verify` at the repository root for the proofs. The browser policy allows Wasm compilation with `wasm-unsafe-eval`. If Wasm is blocked, exact selection still works and unmatched selections fall back to the first visible row.
 
 ## Local checks
 

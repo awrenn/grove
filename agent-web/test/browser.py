@@ -4,6 +4,7 @@ import socket
 import subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from navigation import check_navigation
 
 with socket.socket() as probe:
     probe.bind(('127.0.0.1', 0))
@@ -86,6 +87,7 @@ try:
             assert not errors, errors
             print(width, 'passed')
             page.close()
+        check_navigation(browser, origin)
         browser.close()
 finally:
     process.terminate()

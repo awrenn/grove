@@ -11,6 +11,19 @@ export class Fleet {
   owned(uid, kind) {
     return [...(this.byOwner.get(uid)?.values() || [])].filter((item) => item.kind === kind)
   }
+  busy(agent) {
+    return this.owned(agent.uid, 'run').some(active)
+  }
+  sleepAt(agent) {
+    if (hidden(agent)) return -Infinity
+    if (!agent.created || this.busy(agent)) return Infinity
+    return (Math.max(agent.created, agent.last_run || 0) + 1800) * 1000
+  }
+  phase(agent, now) {
+    if (hidden(agent)) return agent.state
+    if (this.busy(agent)) return 'Running'
+    return now >= this.sleepAt(agent) ? 'Sleeping' : agent.state
+  }
   unindex(id) {
     const old = this.runs.get(id) || this.schedules.get(id)
     if (old) {
