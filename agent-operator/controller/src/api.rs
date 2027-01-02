@@ -185,7 +185,7 @@ async fn find_ancestor(app: &App, caller: &Agent, input: &Value) -> Result<Value
 async fn list_agents(app: &App, owner: &str, caps: &[Cap]) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     let mut append = |a: Agent| {
-        if manages(caps, owner, a.spec.owner.as_deref(), false) {
+        if !a.spec.retired && manages(caps, owner, a.spec.owner.as_deref(), false) {
             rows.push(json!({"id":a.id(),"name":a.name_any(),"suspended":a.spec.suspended}));
         }
     };
@@ -382,6 +382,14 @@ pub(crate) async fn dispatch(app: &App, token: &str, b: Value) -> Result<Value> 
             rev.apply(&mut execution)?;
         }
         let me = &execution;
+        ensure!(
+            !me.spec.retired
+                || !matches!(
+                    op,
+                    "spawn" | "invoke" | "schedule" | "schedule_self" | "directory_publish"
+                ),
+            "agent retiring"
+        );
         let caps = me.caps()?;
         let fresh = db::authenticate(&db, token, bootstrap)?;
         ensure!(
@@ -483,11 +491,20 @@ pub(crate) async fn dispatch(app: &App, token: &str, b: Value) -> Result<Value> 
                     Invalid::Input("Use a nonempty message of at most 32768 bytes.")
                 );
                 let to = if op == "reply" {
-                    Outgoing::Reply {
-                        message: message()?,
-                    }
+                    let id = message()?;
+                    let recipient:Option<String>=db.connection().query_row(
+                        "SELECT CASE WHEN source=?1 THEN destination ELSE source END FROM messages WHERE id=?2 AND (source=?1 OR destination=?1)",
+                        rusqlite::params![who.agent,id],|r|r.get(0)).optional()?;
+                    ensure!(
+                        !recipient
+                            .as_deref()
+                            .and_then(|id| app.inventory.route(id))
+                            .is_some_and(|r| r.retired),
+                        "agent permanently retired"
+                    );
+                    Outgoing::Reply { message: id }
                 } else {
-                    lookup(target)?;
+                    ensure!(!lookup(target)?.spec.retired, "agent permanently retired");
                     let subject = field(&b, "subject")?;
                     ensure!(
                         subject.len() <= 256,
@@ -879,6 +896,7 @@ pub(crate) async fn dispatch(app: &App, token: &str, b: Value) -> Result<Value> 
         }
         "modify_agent" | "delete_agent" | "revoke" | "restore" => {
             let mut obj = lookup(target)?.clone();
+            ensure!(!obj.spec.retired, "agent permanently retired");
             ensure!(target != app.root && target != who.agent, "protected agent");
             if matches!(op, "revoke" | "restore") {
                 ensure!(root, "root only");

@@ -383,6 +383,17 @@ async fn manager_lists_only_live_owned_agents_without_scanning_neighbors() -> Re
         );
         assert_eq!(take(&calls), ["GET agents/key", "GET agents/key"]);
     }
+    let mut retired = child.clone();
+    retired.spec.retired = true;
+    objects
+        .lock()
+        .await
+        .insert("agents/worker".into(), json!(retired));
+    assert_eq!(
+        action(&app, &token, list.clone()).await?["agents"],
+        json!([])
+    );
+    assert_eq!(take(&calls), ["GET agents/key", "GET agents/key"]);
     // A replacement with the same name and owner is still a different identity.
     let mut replacement = child.clone();
     replacement.metadata.uid = Some(Uuid::new_v4().to_string());

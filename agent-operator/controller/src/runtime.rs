@@ -954,7 +954,13 @@ pub(crate) fn observe_row(
         if exited {
             db.observe(&uid, Event::ModelFailed)?;
         } else if retiring && !busy && !crate::hosted::occupied(db, &uid)? {
-            db.observe(&uid, Event::ModelSucceeded)?;
+            let active_turn = a.spec.retired
+                && db.connection().prepare(
+                    "SELECT 1 FROM runtime_status WHERE run=? AND activity='Busy' AND expires>unixepoch()",
+                )?.exists([&uid])?;
+            if !active_turn {
+                db.observe(&uid, Event::ModelSucceeded)?;
+            }
         }
     } else if exited {
         let Some(code) = row["exit_code"]
@@ -1382,6 +1388,7 @@ mod tests {
         let mut agent = Agent::new(
             "assistant",
             AgentSpec {
+                retired: false,
                 pinned: None,
                 services: vec![],
                 max_queue_depth: None,

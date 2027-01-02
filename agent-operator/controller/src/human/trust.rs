@@ -43,7 +43,7 @@ fn deadline(spec: &AgentTrustSpec) -> Option<i64> {
 }
 pub(crate) async fn sync(app: &App, agent: &Agent) -> Result<Option<i64>> {
     let uid = agent.id();
-    if agent.metadata.deletion_timestamp.is_some() {
+    if agent.spec.retired || agent.metadata.deletion_timestamp.is_some() {
         return Ok(None);
     }
     // An observed change (including deletion) can precede the HTTP response.

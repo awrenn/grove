@@ -87,7 +87,7 @@ async fn serve() -> Result<()> {
     }
     if std::env::args().nth(1).as_deref() == Some("crds") {
         for crd in [
-            Agent::crd(),
+            crate::resources::agent_crd(),
             AgentTrust::crd(),
             revision::crd(),
             AgentRun::crd(),

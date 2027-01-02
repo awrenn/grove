@@ -270,7 +270,9 @@ pub fn chat_shortcuts(frame: &mut Frame, switch: bool) {
 fn shortcuts(frame: &mut Frame, v: &View, f: &Fleet) {
     let mut entries = Vec::new();
     entries.extend([("↑↓", "Move"), ("Tab", "View")]);
-    if v.page != Page::Runs {
+    let selected = f.agent(&v.selected);
+    let retired = selected.is_some_and(Agent::retired);
+    if v.page != Page::Runs && !retired {
         entries.push(("m", "Chat"));
     }
     entries.push(("b", "Order"));
@@ -279,15 +281,20 @@ fn shortcuts(frame: &mut Frame, v: &View, f: &Fleet) {
         if frame.area().width < 58 {
             if v.show_suspended { "Hide" } else { "Show" }
         } else if v.show_suspended {
-            "Hide suspended"
+            "Hide suspended/retired"
         } else {
-            "Show suspended"
+            "Show suspended/retired"
         },
     ));
     if v.page != Page::Runs {
-        let suspended = f.agent(&v.selected).is_some_and(|a| a.state == "Suspended");
-        entries.push(("s", if suspended { "Resume" } else { "Suspend" }));
-        entries.push(("w", "Create subagent"));
+        if !retired {
+            let suspended = selected.is_some_and(|a| a.state == "Suspended");
+            entries.push(("s", if suspended { "Resume" } else { "Suspend" }));
+            if selected.is_some_and(|a| a.name != "shepherd" && a.state != "Deleting") {
+                entries.push(("R", "Retire"));
+            }
+            entries.push(("w", "Create subagent"));
+        }
     } else {
         entries.push(("PgUp/PgDn", "History"));
     }
@@ -784,6 +791,43 @@ mod tests {
                     .collect();
                 assert!(bar.contains("m Chat"));
                 assert!(!bar.contains("Mail") && !bar.contains("M Live"));
+            }
+        }
+    }
+
+    #[test]
+    fn retired_is_hidden_and_has_no_resume_or_chat_actions() {
+        for state in ["Retiring", "Retired"] {
+            let a = Agent {
+                uid: "one".into(),
+                name: "one".into(),
+                state: state.into(),
+                owner: String::new(),
+                profiles: String::new(),
+                runtime: String::new(),
+                inactive: false,
+                doodles: Default::default(),
+                appearance: Default::default(),
+            };
+            assert!(a.sleeping() && !a.visible(false) && a.visible(true));
+            let f = Fleet {
+                agents: vec![a],
+                ..Default::default()
+            };
+            let mut view = View::default();
+            view.toggle_suspended(&f);
+            assert_eq!(view.selected, "one");
+            let mut term = Terminal::new(TestBackend::new(200, 24)).unwrap();
+            term.draw(|frame| shortcuts(frame, &view, &f)).unwrap();
+            let keys: String = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            for action in ["m Chat", "s Resume", "s Suspend", "R Retire", "w Create"] {
+                assert!(!keys.contains(action));
             }
         }
     }

@@ -469,7 +469,7 @@ pub(crate) async fn private_mirrors(client: Client, cfg: Value) -> Result<()> {
                 else {
                     return Ok(Action::await_change());
                 };
-                if a.metadata.deletion_timestamp.is_some() {
+                if a.spec.retired || a.metadata.deletion_timestamp.is_some() {
                     return Ok(Action::await_change());
                 }
                 let provisioned = ctx.2.lock().unwrap().get(&uid).copied();

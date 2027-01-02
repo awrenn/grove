@@ -133,7 +133,7 @@ fn ancestor<'a>(agents: &'a [Agent], obj: &Agent, root: &'a str) -> Result<Strin
             .iter()
             .find(|a| a.id() == candidate)
             .ok_or_else(|| anyhow!("missing ancestor"))?;
-        if a.metadata.deletion_timestamp.is_none() {
+        if !a.spec.retired && a.metadata.deletion_timestamp.is_none() {
             return Ok(candidate.into());
         }
         candidate = a.spec.owner.as_deref().unwrap_or(root);
@@ -164,6 +164,7 @@ impl App {
         let mut agent = Agent::new(
             name,
             AgentSpec {
+                retired: false,
                 pinned: None,
                 services: vec![],
                 max_queue_depth: None,
@@ -379,6 +380,48 @@ impl App {
         )?;
         Ok(Some(child))
     }
+    async fn retirement(&self, a: &Agent) -> Result<()> {
+        let uid = a.id();
+        let mut st = a.status.clone().unwrap_or_default();
+        st.phase = "Retiring".into();
+        st.agent_uid = Some(uid.clone());
+        st.active_run = None;
+        st.active_revision = None;
+        st.configuration_current = None;
+        let busy = {
+            let guard = self.db.lock().await;
+            db::busy(&guard, &uid)?
+        };
+        let reason = if busy {
+            "Draining"
+        } else {
+            if self.directory.get(&uid)?.is_some() {
+                self.directory
+                    .enqueue(&uid, None, None, "controller", "")?
+                    .await??;
+            }
+            match crate::backup::agent::retirement::advance(self, a, &mut st).await {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!("Retirement of {uid} blocked: {error:#}");
+                    "ArchiveBlocked"
+                }
+            }
+        };
+        if matches!(reason, "Retired" | "NeverProvisioned") {
+            let guard = self.db.lock().await;
+            if let Some(issuer) = &self.sts {
+                issuer.retire(guard.connection(), &uid)?;
+            }
+            crate::human::tokens::retire(guard.connection(), &uid)?;
+            st.phase = "Retired".into();
+        }
+        st.reason = Some(reason.into());
+        if a.status.as_ref() != Some(&st) {
+            publish(&self.agents, a, st).await?;
+        }
+        Ok(())
+    }
     pub(crate) async fn reconcile_agent(
         &self,
         a: &Agent,
@@ -387,8 +430,18 @@ impl App {
         runs: &[AgentRun],
     ) -> Result<Option<AgentRun>> {
         let id = a.id();
-        if a.metadata.deletion_timestamp.is_some() {
+        if a.spec.retired || a.metadata.deletion_timestamp.is_some() {
             ensure!(id != self.root, "root protected");
+            let complete = a.status.as_ref().is_some_and(|s| s.phase == "Retired");
+            let retiring = a.spec.retired && (!complete || a.metadata.deletion_timestamp.is_none());
+            if retiring {
+                if protect(&self.agents, a, true).await? {
+                    return Ok(None);
+                }
+                if crate::demand::separated() {
+                    crate::demand::reconcile(self, a, None, false).await?;
+                }
+            }
             // Keep a name for references that arrive after finalization.
             db::remember_agent(self.db.lock().await.connection(), a)?;
             let next = ancestor(agents, a, &self.root)?;
@@ -402,15 +455,29 @@ impl App {
                     .replace(&c.name_any(), &PostParams::default(), &updated)
                     .await?;
             }
-            for s in schedules
-                .iter()
-                .filter(|s| s.spec.owner.as_deref() == Some(&id))
-            {
+            for s in schedules {
+                let owned = s.spec.owner.as_deref() == Some(&id);
+                let target = crate::watch::schedule_target(s) == Some(id.as_str());
+                if !(owned || retiring && target && !s.spec.suspended) {
+                    continue;
+                }
                 let mut updated = s.clone();
-                updated.spec.owner = Some(next.clone());
+                if owned {
+                    updated.spec.owner = Some(next.clone());
+                }
+                if retiring {
+                    updated.spec.suspended = true;
+                }
                 self.schedules
                     .replace(&s.name_any(), &PostParams::default(), &updated)
                     .await?;
+            }
+            if retiring {
+                if complete {
+                    return Ok(None);
+                }
+                self.retirement(a).await?;
+                return Ok(None);
             }
             self.directory
                 .enqueue(&id, None, None, "controller", "")?
@@ -563,6 +630,15 @@ impl App {
             self.schedules
                 .replace(&s.name_any(), &PostParams::default(), &updated)
                 .await?;
+            return Ok(());
+        }
+        // An already queued schedule event can race with its owner's retirement.
+        if s.spec
+            .owner
+            .as_deref()
+            .and_then(|id| self.inventory.route(id))
+            .is_some_and(|r| r.retired)
+        {
             return Ok(());
         }
         let mut last = s.status.as_ref().and_then(|x| x.last_tick);
@@ -885,7 +961,7 @@ impl App {
                 return Ok(None);
             };
             let id = a.id();
-            if !allows_run(a, &r.name_any(), &r.spec) {
+            if a.spec.retired || !allows_run(a, &r.name_any(), &r.spec) {
                 crate::queue::discard(&*self.db.lock().await, &uid)?;
                 publish(&self.runs, r, status("Rejected", Some(id), None)).await?;
                 return Ok(None);
@@ -961,7 +1037,7 @@ impl App {
                 };
                 if decision == Decision::Start {
                     let tx = db.connection().unchecked_transaction()?;
-                    ensure!(!a.spec.suspended, "suspended");
+                    ensure!(a.enabled(), "disabled");
                     tx.execute(
                 "INSERT INTO runs(uid,agent,parent,phase,hops) VALUES(?,?,?,'provisioning',?)",
                 params![uid, id, r.spec.parent_run, r.spec.hops.unwrap_or(8)],

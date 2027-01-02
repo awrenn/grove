@@ -27,6 +27,7 @@ pub(crate) mod fleet;
 use dispatch::Dispatch;
 use futures_util::stream::FuturesUnordered;
 mod keys;
+pub(crate) use keys::target as schedule_target;
 mod runs;
 mod trust;
 use keys::{Catalog, Key, Timers, Work};
@@ -49,12 +50,14 @@ pub(crate) struct Route {
     pub name: String,
     pub available: bool,
     pub deleting: bool,
+    pub retired: bool,
 }
 impl From<&Agent> for Route {
     fn from(a: &Agent) -> Self {
         Self {
             name: a.name_any(),
             available: a.enabled(),
+            retired: a.spec.retired,
             deleting: a.metadata.deletion_timestamp.is_some(),
         }
     }

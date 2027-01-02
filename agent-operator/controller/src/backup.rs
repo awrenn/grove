@@ -217,10 +217,9 @@ async fn reconcile(b: Arc<GroveBackup>, ctx: Arc<Contexts>) -> Result<Action> {
 }
 
 static CACHE: OnceLock<Store<GroveBackup>> = OnceLock::new();
-pub(crate) fn start(app: &mut crate::App) -> Result<()> {
-    let client = app.client.clone();
+fn configuration() -> Result<Option<Config>> {
     let Some(raw) = std::env::var_os("GROVE_BACKUP") else {
-        return Ok(());
+        return Ok(None);
     };
     let config: Config =
         serde_json::from_str(raw.to_str().context("invalid backup configuration")?)?;
@@ -233,6 +232,13 @@ pub(crate) fn start(app: &mut crate::App) -> Result<()> {
             && valid_recipients(&config.recipients),
         "invalid backup configuration"
     );
+    Ok(Some(config))
+}
+pub(crate) fn start(app: &mut crate::App) -> Result<()> {
+    let client = app.client.clone();
+    let Some(config) = configuration()? else {
+        return Ok(());
+    };
     app.backup_claim = Some(config.claim_name.clone());
     agent::start(app.clone(), config.clone())?;
     let ctx = Arc::new(Contexts {

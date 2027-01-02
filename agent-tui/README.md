@@ -99,12 +99,15 @@ Preferences live in `$XDG_STATE_HOME/grove` (default `~/.local/state/grove`), sc
 | z | Enter or leave the sleeping cave |
 | m | Chat with the selected agent in Tree or Field |
 | s | Suspend or resume the selected agent in Tree or Field. Enter confirms and Esc cancels |
-| Shift+S | Show or hide suspended agents across all views. Hidden by default |
+| Shift+R | Permanently retire the selected agent in Tree or Field. Type its name and press Enter to confirm, or Esc to cancel |
+| Shift+S | Show or hide suspended, retiring and retired agents across all views. Hidden by default |
 | w | Create subagent with the selected agent in Tree or Field |
 | r | Refresh |
 | q / Esc | Quit the browser. Esc leaves chat or the cave first |
 
 Managing an agent requires a connected Grove identity with operator access to that agent. Suspension blocks new runs and lets active work finish. To resume an agent, press `Shift+S`, select it in Tree or the cave, then press `s` and confirm.
+
+Retirement is permanent. The agent stops accepting work and its children move to the next surviving parent. Check [retirement archives](../docs/backups.md#permanent-retirement) for storage requirements and how to check progress. Use suspension for a reversible pause.
 
 The tree follows `spec.owner` by Kubernetes UID. A short UID identifies
 each agent on wider screens. Avatars default to a look derived from the full UID. Grove reads the agent’s
@@ -151,7 +154,7 @@ Press `3` to visit the meadow, or cycle there with Tab or `c`. The avatars wande
 
 Use `j` and `k` to highlight friends and see full names below the field. Tree folds do not hide anyone here. Try a 120 × 34 terminal for the larger sprites and skyline. On smaller screens the sprites shrink and selection pages through the fleet. Both endpoints must be on screen to see a connecting line.
 
-Outside, only agents with a Running invocation move. Recently idle agents sleep in place. The cave holds agents idle for at least 30 minutes and, when shown, suspended agents. Grove reads `status.lastRunAt` on the Agent. The operator records the latest run status update time, falling back to run creation time. Agents without recorded runs get 30 minutes from creation. An active run brings an unsuspended agent outside on the next refresh. While either chat sidebar is open, the view follows that agent between the cave and field and keeps it selected. Closing chat leaves you in the current view. This display rule leaves scheduling and permissions unchanged. Tree and Runs include idle agents. The numbered list on the right follows the same ordering, folds and selection as the active view. Shortcuts are grouped at the left of the bottom bar and follow keyboard focus.
+Outside, only agents with a Running invocation move. Recently idle agents sleep in place. The cave holds agents idle for at least 30 minutes and, when shown, suspended and retired agents. Grove reads `status.lastRunAt` on the Agent. The operator records the latest run status update time, falling back to run creation time. Agents without recorded runs get 30 minutes from creation. An active run brings an unsuspended agent outside on the next refresh. While the chat sidebar is open, the view follows that agent between the cave and field and keeps it selected. Closing chat leaves you in the current view. This display rule leaves scheduling and permissions unchanged. Tree and Runs include idle agents. The numbered list on the right follows the same ordering, folds and selection as the active view. Shortcuts are grouped at the left of the bottom bar and follow keyboard focus.
 
 ## Chat
 

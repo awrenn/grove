@@ -182,6 +182,9 @@ pub struct AgentSpec {
     pub revoked: Vec<String>,
     #[serde(default)]
     pub suspended: bool,
+    /// Permanent retirement. Blocks new work and requests a final encrypted archive.
+    #[serde(default)]
+    pub retired: bool,
     pub owner: Option<String>,
     pub creator: Option<String>,
 }
@@ -251,6 +254,8 @@ pub struct AgentScheduleSpec {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<crate::backup::agent::Retirement>,
     /// Services explicitly reported ready by the active runtime instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_services: Option<Vec<String>>,
@@ -281,6 +286,17 @@ pub struct Status {
     pub phase: String,
     pub agent_uid: Option<String>,
     pub last_tick: Option<i64>,
+}
+
+pub fn agent_crd(
+) -> k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition {
+    use kube::CustomResourceExt;
+    let mut schema = serde_json::json!(Agent::crd());
+    schema["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["x-kubernetes-validations"] = serde_json::json!([
+        {"rule":"!has(oldSelf.spec.retired) || !oldSelf.spec.retired || (has(self.spec.retired) && self.spec.retired)", "message":"Retirement is permanent"},
+        {"rule":"!has(self.spec.retired) || !self.spec.retired || self.metadata.name != 'shepherd'", "message":"Cannot retire the root agent"}
+    ]);
+    serde_json::from_value(schema).expect("agent CRD")
 }
 
 mod catalog;
@@ -390,7 +406,8 @@ impl Agent {
         hash(&binding)
     }
     pub fn enabled(&self) -> bool {
-        !self.spec.suspended
+        !self.spec.retired
+            && !self.spec.suspended
             && self.metadata.deletion_timestamp.is_none()
             && self.selected().is_ok()
     }

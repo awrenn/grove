@@ -441,7 +441,7 @@ impl Meadow {
         if let Some(msg) = error {
             c.text(1, c.h - 1, c.w, msg, ROSE);
         } else if let Some(a) = residents.get(current) {
-            let state = if a.inactive && a.state != "Suspended" {
+            let state = if a.inactive && !a.retired() && a.state != "Suspended" {
                 "Idle 30m+"
             } else {
                 &a.state

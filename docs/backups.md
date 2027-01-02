@@ -274,3 +274,39 @@ memory tree in `memory/` alongside it.
 Git history before using a live copy. This is an offline file recovery
 workflow. Operator identities, messages, queued work, shared repositories,
 external credentials and Gitea server state require separate recovery.
+
+## Permanent retirement
+
+Enable backups and configure the recovery recipients and destination before
+retiring an agent. In Tree or Field, press Shift+R and confirm the agent name.
+An operator with access to this agent can also use
+`grove agent request '{"action":"retire","name":"example","uid":"AGENT_UID"}'`.
+The root is protected. Acceptance sets `spec.retired` permanently. Applying
+configuration that clears this flag fails CRD validation. Keep the retired
+Agent object and its UID in the deployment.
+
+Grove rejects new runs, drains active work, suspends schedules owned by
+or targeting the agent, and moves direct children and owned schedules to
+the nearest surviving ancestor. Descendants keep their own identities and
+permissions. Retirement preserves the Agent and its history. There is no
+resume or automatic restoration of children.
+
+Inspect `status.phase`, `status.reason` and `status.retirement` on the Agent.
+During `Retiring`, Grove creates a full encrypted archive in a separate
+directory on the backup claim. The relative path is
+`<archiveId>/snapshot-*/agent.tar.age`. The backup Job uses the configured
+public recipients. The normal agent archive recovery instructions apply.
+Scheduled retention cannot prune this directory. Keep the recovery key
+outside the cluster.
+
+Grove records Job completion after ciphertext readback, then releases only
+the operator-created dedicated home PVC using UID and resource version
+preconditions. The storage class controls reclamation. Registered volumes,
+pool infrastructure and independent Git mirrors remain in place. A never-run
+agent without a home finishes with `NeverProvisioned` and no archive.
+
+A blocked or failed backup leaves the source in place and the agent retired
+from service. Check the operator logs and the `retire-<archiveId>` Job.
+An unconfirmed Job cannot authorize storage release. Once a failed or
+unconfirmed Job expires, the controller can attempt the backup again.
+`Retired` indicates that cleanup has completed.

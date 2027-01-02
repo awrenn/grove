@@ -246,6 +246,14 @@ impl Catalog {
             }
         }
         if insert {
+            if let Some(parent) = a
+                .spec
+                .owner
+                .as_ref()
+                .filter(|p| self.agents.get(*p).is_some_and(|p| p.spec.retired))
+            {
+                self.pending.agents.insert(parent.clone());
+            }
             self.link_agent(&a, true);
             if changed || !self.routes.contains_key(&id) {
                 self.routes
@@ -333,6 +341,11 @@ impl Catalog {
             self.pending.schedules.insert(old.uid().unwrap());
         }
         if insert {
+            for uid in s.spec.owner.as_deref().into_iter().chain(target(&s)) {
+                if self.agents.get(uid).is_some_and(|a| a.spec.retired) {
+                    self.pending.agents.insert(uid.to_owned());
+                }
+            }
             self.link_schedule(&s, true);
             self.schedule_names.insert(name, id.clone());
             self.schedules.insert(id.clone(), s);
@@ -381,7 +394,7 @@ impl Catalog {
         self.targets.ids(id)
     }
     pub fn family(&self, a: &Agent, root: &str) -> (Vec<Agent>, Vec<AgentSchedule>) {
-        if a.metadata.deletion_timestamp.is_none() {
+        if a.metadata.deletion_timestamp.is_none() && !a.spec.retired {
             return Default::default();
         }
         let id = a.id();
@@ -401,12 +414,19 @@ impl Catalog {
         let schedules = self
             .owned
             .ids(&id)
+            .chain(self.targets.ids(&id).filter(|s| {
+                a.spec.retired
+                    && self
+                        .schedules
+                        .get(*s)
+                        .is_some_and(|s| s.spec.owner.as_ref() != Some(&id))
+            }))
             .filter_map(|uid| self.schedules.get(uid).cloned())
             .collect();
         (agents, schedules)
     }
 }
-pub(super) fn target(s: &AgentSchedule) -> Option<&str> {
+pub(crate) fn target(s: &AgentSchedule) -> Option<&str> {
     s.spec
         .invocation
         .agent_uid
@@ -575,6 +595,17 @@ mod tests {
         );
         assert_eq!(schedules.len(), 1);
         assert_eq!(schedules[0].name_any(), "one");
+        parent.metadata.deletion_timestamp = None;
+        parent.spec.retired = true;
+        c.agents_event(Event::Applied(parent.clone()));
+        c.take();
+        let mut late = agent("late");
+        late.spec.owner = Some("parent".into());
+        c.agents_event(Event::Applied(late));
+        assert!(c.take().agents.contains("parent"));
+        let (family, schedules) = c.family(&parent, "root");
+        assert_eq!(family.len(), 3);
+        assert_eq!(schedules.len(), 2);
     }
     #[test]
     fn replacement_cancellation_and_simultaneous_deadlines() {

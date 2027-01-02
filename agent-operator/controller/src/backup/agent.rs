@@ -1,4 +1,5 @@
 //! Materialize one Job per due tick. Resolve and pin the target before mounting any storage.
+pub(crate) mod retirement;
 use super::*;
 use crate::{
     reconcile::now,
@@ -6,6 +7,7 @@ use crate::{
     App,
 };
 use k8s_openapi::api::batch::v1::Job;
+pub use retirement::Retirement;
 use rusqlite::{params, Connection};
 
 #[derive(Default, Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -111,11 +113,34 @@ fn desired_job(
     j["metadata"]["name"] = json!(name);
     j["metadata"]["ownerReferences"] = json!([owner]);
     j["spec"]["ttlSecondsAfterFinished"] = json!(86400);
+    let plan = if b.spec.strategy.mode == BackupMode::Differential {
+        let tick = b
+            .status
+            .as_ref()
+            .and_then(|s| s.pending_tick)
+            .context("missing backup tick")?;
+        Some(
+            json!({"milestoneSchedule":b.spec.strategy.milestone_schedule,"timezone":b.spec.timezone,"tick":tick}),
+        )
+    } else {
+        None
+    };
+    home_job(j, a, (claim, sub, node), b.spec.consistency_policy, plan)
+}
+
+fn home_job(
+    mut j: serde_json::Value,
+    a: &Agent,
+    home: (String, Option<String>, String),
+    consistency: ConsistencyPolicy,
+    plan: Option<serde_json::Value>,
+) -> Result<Job> {
+    let (claim, sub, node) = home;
     let p = &mut j["spec"]["template"]["spec"];
     p["nodeSelector"]["kubernetes.io/hostname"] = json!(node);
     p["volumes"][0] =
         json!({"name":"home","persistentVolumeClaim":{"claimName":claim,"readOnly":true}});
-    let differential = b.spec.strategy.mode == BackupMode::Differential;
+    let differential = plan.is_some();
     if differential {
         p["volumes"].as_array_mut().unwrap().push(json!({"name":"index-key","secret":{"secretName":"grove-backup-index","defaultMode":288}}));
     }
@@ -130,14 +155,8 @@ fn desired_job(
     for leaf in ["memory", "history"] {
         mounts.push(json!({"name":"home","mountPath":format!("/source/{leaf}"),"readOnly":true,"subPath":format!("{prefix}{leaf}")}));
     }
-    if differential {
+    if let Some(plan) = plan {
         mounts.push(json!({"name":"index-key","mountPath":"/index-key","readOnly":true}));
-        let tick = b
-            .status
-            .as_ref()
-            .and_then(|s| s.pending_tick)
-            .context("missing backup tick")?;
-        let plan = json!({"milestoneSchedule":b.spec.strategy.milestone_schedule,"timezone":b.spec.timezone,"tick":tick});
         container["env"]
             .as_array_mut()
             .unwrap()
@@ -146,7 +165,7 @@ fn desired_job(
     let info = json!({
         "apiVersion":"agents.grove/v1alpha1","kind":"Agent",
         "metadata":{"name":a.name_any(),"uid":a.id(),"namespace":a.namespace(),"generation":a.metadata.generation,"labels":a.metadata.labels},
-        "spec":a.spec,"consistencyPolicy":b.spec.consistency_policy
+        "spec":a.spec,"consistencyPolicy":consistency
     });
     // Kubelet expands $(NAME) in literal environment values. Preserve the exact spec.
     container["env"]
@@ -315,6 +334,13 @@ async fn sync(
     {
         ctx.release(&uid, st).await?;
         st.phase = "TargetChanged".into();
+        return Ok(Action::await_change());
+    }
+    if a.spec.retired {
+        ctx.release(&uid, st).await?;
+        st.phase = "Retired".into();
+        st.pending_tick = None;
+        st.active_job = None;
         return Ok(Action::await_change());
     }
     st.agent_uid = Some(a.id());

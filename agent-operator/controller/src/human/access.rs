@@ -198,7 +198,7 @@ async fn fleet(app: &App, access: &Access, history: Option<&str>) -> Result<Valu
         let spec = &item["spec"];
         item["spec"] = json!({
             "invocation":{"agentUid":spec["invocation"]["agentUid"]},
-            "services":spec["services"],"suspended":spec["suspended"],"owner":spec["owner"],"cron":spec["cron"],
+            "services":spec["services"],"retired":spec["retired"],"suspended":spec["suspended"],"owner":spec["owner"],"cron":spec["cron"],
             "timezone":spec["timezone"],"runtime":{"mode":spec["runtime"]["mode"],
                 "sleepPolicy":spec["runtime"]["sleepPolicy"],"idleSeconds":spec["runtime"]["idleSeconds"]},
             "definition":{"profiles":spec["definition"]["profiles"]}
@@ -268,6 +268,14 @@ pub(super) async fn handle(app: &App, caller: sessions::Caller<'_>, v: &Value) -
         v["uid"] == uid && a.metadata.deletion_timestamp.is_none(),
         "agent replaced"
     );
+    ensure!(
+        !a.spec.retired
+            || matches!(
+                op,
+                "retire" | "runStatus" | "delete" | "getBackup" | "deleteBackup" | "pauseBackup"
+            ),
+        "agent permanently retired"
+    );
     if matches!(
         op,
         "getBackup"
@@ -283,6 +291,7 @@ pub(super) async fn handle(app: &App, caller: sessions::Caller<'_>, v: &Value) -
         );
         return backups::manage(app, &a, op, v).await;
     }
+
     if matches!(op, "rotate-identity-key" | "revoke-identity-key") {
         ensure!(
             access.admin() && app.sts.is_some(),
@@ -337,6 +346,32 @@ pub(super) async fn handle(app: &App, caller: sessions::Caller<'_>, v: &Value) -
         ..Default::default()
     };
     match op {
+        "retire" => {
+            ensure!(
+                uid != app.root && !a.annotations().contains_key(crate::reconcile::TEMPORARY),
+                "protected agent"
+            );
+            if !a.spec.retired {
+                ensure!(app.backup_claim.is_some(), "encrypted backups required");
+                let _guard = app.db.agents.lock(&uid).await;
+                let updated = app
+                    .agents
+                    .patch(
+                        name,
+                        &PatchParams::default(),
+                        &Patch::Merge(json!({
+                            "metadata":guard()?, "spec":{"retired":true}
+                        })),
+                    )
+                    .await?;
+                ensure!(
+                    updated.spec.retired,
+                    "retirement requires updated Agent CRD"
+                );
+                app.inventory.edited(&uid, Some(&updated));
+                app.inventory.backup_changed(&uid);
+            }
+        }
         "suspend" | "force-suspend" | "resume" | "instructions" => {
             let mut metadata = guard()?;
             if op == "force-suspend" {
@@ -361,6 +396,11 @@ pub(super) async fn handle(app: &App, caller: sessions::Caller<'_>, v: &Value) -
                 .await?;
         }
         "delete" => {
+            ensure!(
+                !a.spec.retired
+                    || (access.admin() && a.status.as_ref().is_some_and(|s| s.phase == "Retired")),
+                "cannot delete retirement in progress or without admin"
+            );
             ensure!(uid != app.root, "protected root");
             app.agents
                 .delete(name, &delete(a.uid(), a.resource_version()))

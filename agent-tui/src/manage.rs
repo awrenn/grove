@@ -17,6 +17,7 @@ pub struct Dialog {
     name: String,
     uid: String,
     action: &'static str,
+    typed: String,
     stage: Stage,
 }
 
@@ -30,7 +31,15 @@ impl Dialog {
             } else {
                 "suspend"
             },
+            typed: String::new(),
             stage: Stage::Confirm,
+        }
+    }
+
+    pub fn retire(a: &Agent) -> Self {
+        Self {
+            action: "retire",
+            ..Self::new(a)
         }
     }
 
@@ -40,14 +49,19 @@ impl Dialog {
             a.uid == self.uid
                 && a.name == self.name
                 && a.state != "Deleting"
-                && (self.action == "resume") == (a.state == "Suspended"),
+                && !a.retired()
+                && if self.action == "retire" {
+                    self.typed == self.name && a.name != "shepherd"
+                } else {
+                    (self.action == "resume") == (a.state == "Suspended")
+                },
             "Agent changed. Select it again."
         );
         Ok(json!({"identity":"agent","action":self.action,"name":self.name,"uid":self.uid}))
     }
 
     fn width(&self) -> u16 {
-        (self.name.len() as u16 + 6).max(48)
+        (self.name.len() as u16 + if self.action == "retire" { 16 } else { 6 }).max(48)
     }
 
     pub fn key(
@@ -67,6 +81,20 @@ impl Dialog {
         }
         if area.width < self.width() || area.height < 10 {
             return false;
+        }
+        if self.action == "retire" {
+            match key {
+                K::Char(c) if c.is_ascii() && self.typed.len() < self.name.len() => {
+                    self.typed.push(c)
+                }
+                K::Backspace => {
+                    self.typed.pop();
+                }
+                _ => {}
+            }
+            if self.typed != self.name {
+                return false;
+            }
         }
         if key == K::Enter {
             self.stage = match self.request(current) {
@@ -111,6 +139,14 @@ impl Dialog {
         }
         let mut lines = vec![Line::from(self.name.as_str()).bold(), Line::default()];
         match &self.stage {
+            Stage::Confirm if self.action == "retire" => {
+                lines.push(
+                    Line::from("Permanent. Children move to the parent.").fg(Color::LightRed),
+                );
+                lines.push("Schedules stop. Archive before release.".into());
+                lines.push(format!("Type name: {}", self.typed).into());
+                lines.push(Line::from("Enter retire    Esc cancel").fg(color));
+            }
             Stage::Confirm => {
                 match self.action {
                     "resume" => lines.push("Allow new runs again.".into()),
@@ -174,6 +210,28 @@ mod tests {
             doodles: Default::default(),
             inactive: false,
         }
+    }
+
+    #[test]
+    fn retirement_requires_typed_name_and_original_uid() {
+        let mut a = agent("original");
+        let mut d = Dialog::retire(&a);
+        let target = (String::new(), String::new());
+        let area = Rect::new(0, 0, 80, 24);
+        d.key(K::Enter, Some(&a), &target, area);
+        assert!(matches!(d.stage, Stage::Confirm));
+        assert!(d.request(Some(&a)).is_err());
+        for ch in a.name.chars() {
+            d.key(K::Char(ch), Some(&a), &target, area);
+        }
+        assert_eq!(d.request(Some(&a)).unwrap()["action"], "retire");
+        assert!(d.request(Some(&agent("new"))).is_err());
+        for state in ["Retiring", "Retired"] {
+            a.state = state.into();
+            assert!(d.request(Some(&a)).is_err());
+            assert!(Dialog::new(&a).request(Some(&a)).is_err());
+        }
+        assert!(d.key(K::Esc, Some(&a), &target, area));
     }
 
     #[test]

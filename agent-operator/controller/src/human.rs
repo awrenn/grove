@@ -1001,6 +1001,53 @@ mod scope_tests {
     use kube::ResourceExt;
 
     #[tokio::test]
+    async fn retirement_is_permanent_uid_bound_and_requires_backups() -> Result<()> {
+        let (mut app, objects, _) = crate::tests::fixture().await;
+        let (admin, _) = bootstrap_admin(app.db.lock().await.connection())?;
+        let (viewer, _) = enroll(app.db.lock().await.connection(), "visitor")?;
+        let a = app
+            .create_agent(
+                "owl",
+                crate::resources::Definition {
+                    instructions: "test".into(),
+                    ..Default::default()
+                },
+                &app.root,
+                &app.root,
+            )
+            .await?;
+        objects.lock().await.get_mut("agents/owl").unwrap()["metadata"]["resourceVersion"] =
+            json!("4");
+        let mut req = json!({"identity":"agent","name":"owl","action":"retire","uid":a.id()});
+        assert!(request(&app, admin.clone(), req.clone()).await?["error"].is_string());
+        app.backup_claim = Some("cold".into());
+        assert!(request(&app, viewer, req.clone()).await?["error"].is_string());
+        assert!(request(
+            &app,
+            admin.clone(),
+            json!({"identity":"agent","action":"retire","name":"shepherd","uid":app.root})
+        )
+        .await?["error"]
+            .is_string());
+        req["uid"] = json!("different");
+        assert!(request(&app, admin.clone(), req.clone()).await?["error"].is_string());
+        req["uid"] = json!(a.id());
+        for _ in 0..2 {
+            assert_eq!(
+                request(&app, admin.clone(), req.clone()).await?["uid"],
+                a.id()
+            );
+        }
+        let current = app.agents.get("owl").await?;
+        assert!(current.spec.retired && !current.enabled());
+        for op in ["resume", "run", "delete", "instructions"] {
+            req["action"] = json!(op);
+            assert!(request(&app, admin.clone(), req.clone()).await?["error"].is_string());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn issuer_keys_require_admin_and_match_agent_uid() -> Result<()> {
         let (mut app, _, _) = crate::tests::fixture().await;
         app.sts = Some(Arc::new(crate::sts::Issuer::new(

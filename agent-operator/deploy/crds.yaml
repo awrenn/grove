@@ -50,6 +50,10 @@ spec:
               owner:
                 nullable: true
                 type: string
+              retired:
+                default: false
+                description: Permanent retirement. Blocks new work and requests a final encrypted archive.
+                type: boolean
               revoked:
                 default: []
                 items:
@@ -196,6 +200,35 @@ spec:
                 format: int64
                 nullable: true
                 type: integer
+              retirement:
+                nullable: true
+                properties:
+                  archiveId:
+                    type: string
+                  destination:
+                    type: string
+                  destinationUid:
+                    type: string
+                  jobUid:
+                    nullable: true
+                    type: string
+                  release:
+                    type: boolean
+                  source:
+                    type: string
+                  sourceUid:
+                    type: string
+                  verifiedAt:
+                    nullable: true
+                    type: string
+                required:
+                - archiveId
+                - destination
+                - destinationUid
+                - release
+                - source
+                - sourceUid
+                type: object
               revisionRef:
                 nullable: true
                 properties:
@@ -221,6 +254,11 @@ spec:
         - spec
         title: Agent
         type: object
+        x-kubernetes-validations:
+        - message: Retirement is permanent
+          rule: '!has(oldSelf.spec.retired) || !oldSelf.spec.retired || (has(self.spec.retired) && self.spec.retired)'
+        - message: Cannot retire the root agent
+          rule: '!has(self.spec.retired) || !self.spec.retired || self.metadata.name != ''shepherd'''
     served: true
     storage: true
     subresources:
@@ -537,6 +575,35 @@ spec:
                 format: int64
                 nullable: true
                 type: integer
+              retirement:
+                nullable: true
+                properties:
+                  archiveId:
+                    type: string
+                  destination:
+                    type: string
+                  destinationUid:
+                    type: string
+                  jobUid:
+                    nullable: true
+                    type: string
+                  release:
+                    type: boolean
+                  source:
+                    type: string
+                  sourceUid:
+                    type: string
+                  verifiedAt:
+                    nullable: true
+                    type: string
+                required:
+                - archiveId
+                - destination
+                - destinationUid
+                - release
+                - source
+                - sourceUid
+                type: object
               revisionRef:
                 nullable: true
                 properties:
@@ -746,6 +813,35 @@ spec:
                 format: int64
                 nullable: true
                 type: integer
+              retirement:
+                nullable: true
+                properties:
+                  archiveId:
+                    type: string
+                  destination:
+                    type: string
+                  destinationUid:
+                    type: string
+                  jobUid:
+                    nullable: true
+                    type: string
+                  release:
+                    type: boolean
+                  source:
+                    type: string
+                  sourceUid:
+                    type: string
+                  verifiedAt:
+                    nullable: true
+                    type: string
+                required:
+                - archiveId
+                - destination
+                - destinationUid
+                - release
+                - source
+                - sourceUid
+                type: object
               revisionRef:
                 nullable: true
                 properties:

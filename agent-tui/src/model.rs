@@ -29,12 +29,15 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn retired(&self) -> bool {
+        matches!(self.state.as_str(), "Retiring" | "Retired")
+    }
     pub(crate) fn visible(&self, show_suspended: bool) -> bool {
-        show_suspended || self.state != "Suspended"
+        show_suspended || (self.state != "Suspended" && !self.retired())
     }
 
     pub fn sleeping(&self) -> bool {
-        self.state == "Suspended" || self.inactive
+        self.retired() || self.state == "Suspended" || self.inactive
     }
 }
 
@@ -265,6 +268,12 @@ impl Fleet {
                         .join(" + ");
                     let state = if !item["metadata"]["deletionTimestamp"].is_null() {
                         "Deleting".into()
+                    } else if item["spec"]["retired"] == true {
+                        if phase == "Retired" {
+                            "Retired".into()
+                        } else {
+                            "Retiring".into()
+                        }
                     } else if paused {
                         "Suspended".into()
                     } else if phase.is_empty() {

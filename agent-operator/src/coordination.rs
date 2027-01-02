@@ -5,6 +5,31 @@ use verus_temporal_logic::{action::*, defs::*, rules::*};
 use vstd::prelude::*;
 
 verus! {
+// The adapter supplies observations for one Agent UID and one archive attempt.
+// Only completion persisted by a prior reconciliation can authorize release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HomeAction { Block, Retain, Release }
+
+pub fn retired_home(retired: bool, protected: bool, verified: bool, same_destination: bool,
+                    dedicated: bool, owned: bool) -> (action: HomeAction)
+    ensures
+        action != HomeAction::Block ==> retired && !protected && verified && same_destination,
+        action == HomeAction::Release ==> dedicated && owned,
+        action == HomeAction::Retain ==> !dedicated,
+        retired && !protected && verified && same_destination && dedicated && owned
+            ==> action == HomeAction::Release,
+{
+    if !retired || protected || !verified || !same_destination {
+        HomeAction::Block
+    } else if !dedicated {
+        HomeAction::Retain
+    } else if owned {
+        HomeAction::Release
+    } else {
+        HomeAction::Block
+    }
+}
+
 pub open spec fn demand(live: bool, warm: bool, queued: bool) -> bool {
     live || (warm && !queued)
 }

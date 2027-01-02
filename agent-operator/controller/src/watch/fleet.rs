@@ -89,6 +89,12 @@ impl Subscription {
                     let status = a.status.as_ref();
                     let state = if a.metadata.deletion_timestamp.is_some() {
                         "Deleting"
+                    } else if a.spec.retired {
+                        if status.is_some_and(|s| s.phase == "Retired") {
+                            "Retired"
+                        } else {
+                            "Retiring"
+                        }
                     } else if a.spec.suspended {
                         "Suspended"
                     } else {

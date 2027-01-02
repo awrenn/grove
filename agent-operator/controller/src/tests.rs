@@ -90,6 +90,10 @@ pub(crate) async fn serve(
                         obj["data"]=v["data"].clone();
                         obj["data"].as_object_mut().unwrap().retain(|_,v| !v.is_null());
                     } else if v.get("status").is_some(){obj["status"]=v["status"].clone();}
+                    else if let Some(retired)=v["spec"]["retired"].as_bool(){
+                        assert_eq!(v["metadata"]["uid"],obj["metadata"]["uid"]);
+                        obj["spec"]["retired"]=json!(retired);
+                    }
                     else if let Some(annotations)=v["metadata"]["annotations"].as_object(){
                         assert_eq!(obj["metadata"]["uid"],v["metadata"]["uid"]);
                         if let Some(suspended) = v["spec"]["suspended"].as_bool() {
@@ -391,6 +395,71 @@ async fn tick_materializes_one_agent_and_run_and_transfers_ownership() {
     );
 }
 #[tokio::test]
+async fn retirement_drains_reparents_and_pauses_only_related_schedules() -> Result<()> {
+    let (app, k, _) = fixture().await;
+    let def = Definition {
+        instructions: "test".into(),
+        ..Default::default()
+    };
+    let mut parent = app
+        .create_agent("parent", def.clone(), &app.root, &app.root)
+        .await?;
+    let child = app
+        .create_agent("child", def.clone(), &parent.id(), &parent.id())
+        .await?;
+    let neighbor = app
+        .create_agent("neighbor", def, &app.root, &app.root)
+        .await?;
+    let mut schedules = vec![];
+    for (name, owner, target) in [
+        ("owned", parent.id(), child.id()),
+        ("targeted", neighbor.id(), parent.id()),
+        ("other", neighbor.id(), neighbor.id()),
+    ] {
+        let s = AgentSchedule::new(
+            name,
+            AgentScheduleSpec {
+                owner: Some(owner.clone()),
+                creator: Some(owner),
+                invocation: Invocation::named(target, "task".into()),
+                cron: "* * * * *".into(),
+                timezone: "UTC".into(),
+                suspended: false,
+            },
+        );
+        schedules.push(app.schedules.create(&Default::default(), &s).await?);
+    }
+    let family = app.agents.list(&Default::default()).await?.items;
+    login(&mut *app.db.lock().await, &parent, "draining");
+    parent.spec.retired = true;
+    k.lock().await.insert("agents/parent".into(), json!(parent));
+    app.reconcile_agent(&parent, &family, &schedules, &[])
+        .await?;
+    let st = app.agents.get("parent").await?.status.unwrap();
+    assert_eq!(st.phase, "Retiring");
+    assert_eq!(st.reason.as_deref(), Some("Draining"));
+    assert!(st.retirement.is_none());
+    assert_eq!(
+        app.agents.get("child").await?.spec.owner,
+        Some(app.root.clone())
+    );
+    assert_eq!(app.agents.get("neighbor").await?.spec, neighbor.spec);
+    assert!(app.schedules.get("owned").await?.spec.suspended);
+    assert!(app.schedules.get("targeted").await?.spec.suspended);
+    assert!(!app.schedules.get("other").await?.spec.suspended);
+    assert!(app
+        .submit(
+            "blocked",
+            AgentRunSpec::new(Invocation::named(parent.id(), "run".into())),
+            &parent
+        )
+        .await
+        .is_err());
+    assert!(!k.lock().await.contains_key("agentruns/blocked"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn restart_after_handoff_never_relaunches() {
     let (app, _, _) = fixture().await;
     let run = app
@@ -574,7 +643,7 @@ async fn delegation_grant_drift_and_breadth_are_checked() {
 fn schemas_match_checked_in_resources() {
     let stream = include_str!("../../deploy/crds.yaml");
     let generated = [
-        Agent::crd(),
+        crate::resources::agent_crd(),
         AgentTrust::crd(),
         revision::crd(),
         AgentRun::crd(),

@@ -174,7 +174,7 @@ fn main() -> Result<()> {
             "--once" => once = true,
             "-h" | "--help" => {
                 println!(
-                    "grove [--gateway HOST[:PORT] | --context NAME] [-n NAMESPACE] [--identity NAME] [--once | --check-chat AGENT | --codex AGENT | --chat AGENT] [--thread new|UUID] [--model MODEL]\nConnection priority: --gateway or --context, GROVE_GATEWAY, ~/.grove/config, kubeconfig.\nTab or c cycles views. 1 Tree   2 Runs   3 Field   s Suspend/resume   S Show/hide suspended   w Create subagent   b order   z cave   m Chat\ngrove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]\ngrove logout\ngrove credentials list | pending | approve ID | reject ID | revoke ID | link PROVIDER | add METHOD | replace ID METHOD [--user NAME] [--expires UNIX_TIME]\ngrove agent request JSON\ngrove identity init --username NAME | status | devices | requests | renew | history\ngrove identity request --username NAME\ngrove users create NAME --request FILE --kube-user SUBJECT [--workspace NAME --openshell PATH]\ngrove users rbac grant|revoke NAME --kube-user SUBJECT [--workspace NAME --openshell PATH (grant only)]\ngrove users pending | approve ID | list | audit | disconnect NAME | suspend NAME | resume NAME\ngrove render --input JSON"
+                    "grove [--gateway HOST[:PORT] | --context NAME] [-n NAMESPACE] [--identity NAME] [--once | --check-chat AGENT | --codex AGENT | --chat AGENT] [--thread new|UUID] [--model MODEL]\nConnection priority: --gateway or --context, GROVE_GATEWAY, ~/.grove/config, kubeconfig.\nTab or c cycles views. 1 Tree   2 Runs   3 Field   s Suspend/resume   S Show/hide suspended and retired   R Retire   w Create subagent   b order   z cave   m Chat\ngrove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]\ngrove logout\ngrove credentials list | pending | approve ID | reject ID | revoke ID | link PROVIDER | add METHOD | replace ID METHOD [--user NAME] [--expires UNIX_TIME]\ngrove agent request JSON\ngrove identity init --username NAME | status | devices | requests | renew | history\ngrove identity request --username NAME\ngrove users create NAME --request FILE --kube-user SUBJECT [--workspace NAME --openshell PATH]\ngrove users rbac grant|revoke NAME --kube-user SUBJECT [--workspace NAME --openshell PATH (grant only)]\ngrove users pending | approve ID | list | audit | disconnect NAME | suspend NAME | resume NAME\ngrove render --input JSON"
                 );
                 #[cfg(feature = "proxy")]
                 println!("grove proxy --help\n{}", grove_proxy_cli::ssh::USAGE);
@@ -500,7 +500,12 @@ fn watch(
         notice = None;
         match key.code {
             K::Char('S') if key.kind == KeyEventKind::Press => v.toggle_suspended(&f),
-            K::Char('s')
+            K::Char('s' | 'R' | 'w' | 'm')
+                if v.page != Page::Runs && f.agent(&v.selected).is_some_and(|a| a.retired()) =>
+            {
+                notice = Some("Retirement is permanent");
+            }
+            K::Char('s' | 'R')
                 if v.page != Page::Runs
                     && key.kind == KeyEventKind::Press
                     && !key
@@ -512,6 +517,12 @@ fn watch(
                 } else if let Some(a) = f.agent(&v.selected) {
                     if a.state == "Deleting" {
                         notice = Some("Agent is already deleting");
+                    } else if key.code == K::Char('R') {
+                        if a.name == "shepherd" {
+                            notice = Some("The root agent cannot retire");
+                        } else {
+                            dialog = Some(manage::Dialog::retire(a));
+                        }
                     } else {
                         dialog = Some(manage::Dialog::new(a));
                     }

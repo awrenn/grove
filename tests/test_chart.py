@@ -554,6 +554,8 @@ class Chart(unittest.TestCase):
         off = objects()
         self.assertNotIn("GROVE_BACKUP", json.dumps(off["Deployment","agent-operator"]))
         self.assertNotIn("cronjobs", json.dumps(off["Role","agent-operator"]))
+        self.assertFalse(any("persistentvolumeclaims" in r["resources"] and "delete" in r["verbs"]
+                             for r in off["Role","agent-operator"]["rules"]))
         self.assertNotEqual(render(*flags, "--set", "backups.enabled=true").returncode, 0)
         cfg = dict(enabled=True, recipients=["age1" + "q" * 58, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43],
                    createClaim=True, storageClassName="example-nfs",
@@ -573,6 +575,7 @@ class Chart(unittest.TestCase):
         def verbs(resource):
             return {verb for rule in rules if resource in rule["resources"] for verb in rule["verbs"]}
         self.assertEqual(verbs("groveagentbackups"), {"get","list","watch","create","patch","delete"})
+        self.assertIn("delete", verbs("persistentvolumeclaims"))
         self.assertEqual(verbs("grovebackups"), {"get","list","watch"})
         claim = docs["PersistentVolumeClaim", "grove-backups"]
         self.assertEqual(claim["metadata"]["annotations"]["helm.sh/resource-policy"], "keep")

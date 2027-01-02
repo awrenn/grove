@@ -201,7 +201,17 @@ impl Batch {
                         runs.extend(run);
                         self.local.timers.set(
                             key,
-                            due.into_iter().chain(app.leases.deadline(uid, at)).min(),
+                            due.into_iter()
+                                .chain(app.leases.deadline(uid, at))
+                                .chain(
+                                    (agent.spec.retired
+                                        && agent
+                                            .status
+                                            .as_ref()
+                                            .is_none_or(|s| s.phase != "Retired"))
+                                    .then_some(at + 15),
+                                )
+                                .min(),
                         );
                     }
                     Err(error) => {
