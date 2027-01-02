@@ -12,6 +12,8 @@ use ssh_key::{PublicKey, SshSig};
 pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("
     CREATE TABLE IF NOT EXISTS human_roots(id TEXT PRIMARY KEY,human TEXT NOT NULL,kind TEXT NOT NULL,lookup TEXT NOT NULL,created INTEGER DEFAULT(unixepoch()),expires INTEGER NOT NULL,last_used INTEGER,revoked INTEGER);
+    CREATE TABLE IF NOT EXISTS passkey_handles(human TEXT PRIMARY KEY,handle TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS passkeys(root TEXT PRIMARY KEY,data TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS active_root ON human_roots(kind,lookup) WHERE revoked IS NULL;
     CREATE INDEX IF NOT EXISTS device_login ON identity_events(device,at) WHERE action='login';
     CREATE INDEX IF NOT EXISTS roots_by_owner ON human_roots(human,created);
@@ -21,7 +23,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     CREATE INDEX IF NOT EXISTS challenge_age ON login_challenges(expires);")?;
     Ok(())
 }
-fn random() -> Result<String> {
+pub(super) fn random() -> Result<String> {
     let mut bytes = [0; 32];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -60,11 +62,12 @@ pub(super) fn kind(name: &str) -> Result<RootKind> {
     match name {
         "ssh" => Ok(RootKind::Ssh),
         "api" => Ok(RootKind::Api),
+        "passkey" => Ok(RootKind::Passkey),
         "oidc" => Ok(RootKind::Oidc),
         _ => anyhow::bail!("invalid credential type"),
     }
 }
-fn add(
+pub(super) fn add(
     db: &Connection,
     actor: &str,
     device: &str,

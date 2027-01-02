@@ -5,6 +5,7 @@ pub(crate) mod fleet;
 pub(crate) mod gateway;
 pub(crate) mod issuer;
 mod login;
+mod passkeys;
 pub(crate) mod policy;
 mod revisions;
 mod roots;
@@ -300,7 +301,9 @@ async fn rpc<S: AsyncRead + AsyncWrite + Unpin>(
             )
         );
         let op = req["identity"].as_str().unwrap_or_default();
-        let result = if op.starts_with("credential-")
+        let result = if op.ends_with("-passkey") {
+            passkeys::handle(app.db.lock().await.connection(), device, &req)
+        } else if op.starts_with("credential-")
             || op.starts_with("login-")
             || matches!(
                 op,

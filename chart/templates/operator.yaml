@@ -209,6 +209,9 @@ spec:
 {{- if and (or .Values.federation.grants .Values.federation.publicOrigin) (not .Values.issuer.enabled) }}
 {{- fail "Federation requires issuer.enabled" }}
 {{- end }}
+{{- with .Values.operator.passkeyOrigin }}
+            - {name: GROVE_PASSKEY_ORIGIN, value: {{ . | quote }}}
+{{- end }}
 {{- with .Values.operator.oidcProviders }}
 {{- range $name, $provider := . }}
 {{- if not (and (hasPrefix "https://" ($provider.issuer | default "")) $provider.clientId) }}{{ fail "Each OIDC provider needs an HTTPS issuer and clientId" }}{{ end }}

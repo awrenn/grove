@@ -16,7 +16,7 @@ cargo run --locked -- -n grove
 
 ## Connect without Kubernetes
 
-See [signing in](../docs/human-login.md) for SSH, API key, OIDC and certificate login. The example below uses certificate enrollment.
+See [signing in](../docs/human-login.md) for passkey, SSH, API key, OIDC and certificate login. The example below uses certificate enrollment.
 
 Ask the administrator for the [gateway address](../docs/wake-gateway.md#network-clients). Grove defaults to port 443 and the system trust store. For a private CA, set `GROVE_GATEWAY_CA` to the path of its PEM bundle obtained from the administrator.
 

@@ -70,6 +70,20 @@ Sessions last up to 24 hours, capped by credential expiry. On expiry the CLI can
 
 Service tokens issued from a session inherit its exact expiration. For example, a service token requested with five minutes left in the session is valid for the same five minutes. Signing in again leaves existing grants on their original deadlines. Requests authenticated directly by a device certificate without a session receive a 24-hour service token.
 
+## Sign in with a passkey
+
+Sign in to Grove Web with your API key, select your account name, and choose **Register passkey**. Follow the device prompt. Sign out and choose **Sign in with passkey** to test it. Keep a separate recovery credential. The operator supports up to 32 active passkeys per account.
+
+Run `grove login passkey` for the CLI. Use the printed URL on the same machine if the browser does not open automatically. Approve the prompt only when you started that login. The browser returns a signed assertion and state to an ephemeral IPv4 loopback listener. The CLI exchanges that proof with the operator and saves the usual Grove session. A remote shell without a local browser should use another login method.
+
+Use `grove credentials list` to find a passkey by its creation time, last use and ID, then `grove credentials revoke ID` to remove access. This revokes the Grove credential. Delete the saved entry separately in your device's passkey manager.
+
+### Enable passkeys for a deployment
+
+Set Helm value `operator.passkeyOrigin` to the exact public HTTPS origin of Grove Web, for example `https://grove.example.org`, without a trailing slash. Set the web service's `GROVE_ORIGIN` to the same value and `GROVE_PASSKEYS=true`. Rate limit both `/api/login` and `/api/passkey-*` at the ingress. Passkeys are disabled by default.
+
+The operator uses the origin hostname as the relying party ID. Choose a stable hostname and retain another way to sign in before changing it. Registration requires an authenticated account. Registration and sign-in require user verification. The operator stores a public credential, an opaque user handle and one-time ceremony state. Challenges expire after five minutes.
+
 ## Configure an OpenID Connect provider
 
 Configure a public native client with authorization code flow and S256 PKCE. Register the IPv4 loopback callback `http://127.0.0.1/callback` with support for an ephemeral port. Configure the Grove operator through Helm.

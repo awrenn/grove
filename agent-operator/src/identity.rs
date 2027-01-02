@@ -59,7 +59,7 @@ pub fn advance(current: Delivery, requested: Delivery, bound: bool) -> (next: De
 verus! {
 /// Credentials authenticate an account. Only the account carries grants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RootKind { Certificate, Ssh, Api, Oidc }
+pub enum RootKind { Certificate, Ssh, Api, Oidc, Passkey }
 
 pub fn manage_root(active:bool, admin:bool, owner:bool, exists:bool,
     kind:RootKind, replacing:bool) -> (ok:bool)
@@ -81,7 +81,7 @@ pub fn may_issue(proof:RootKind, registered:RootKind, active:bool, revoked:bool,
 {
     let matches = matches!((proof,registered),
         (RootKind::Certificate,RootKind::Certificate) | (RootKind::Api,RootKind::Api)
-        | (RootKind::Ssh,RootKind::Ssh) | (RootKind::Oidc,RootKind::Oidc)
+        | (RootKind::Ssh,RootKind::Ssh) | (RootKind::Oidc,RootKind::Oidc) | (RootKind::Passkey,RootKind::Passkey)
     );
     matches && active && !revoked && (expires == 0 || now < expires)
 }

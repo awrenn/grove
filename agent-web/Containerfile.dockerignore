@@ -1,0 +1,6 @@
+*
+!gateway.js
+!server.js
+!package.json
+!public/
+!public/**
