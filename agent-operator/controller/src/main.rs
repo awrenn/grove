@@ -21,6 +21,7 @@ mod memory;
 mod queue;
 mod reconcile;
 mod resources;
+mod sizing;
 mod revision;
 mod runtime;
 mod services;

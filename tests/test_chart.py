@@ -27,6 +27,23 @@ def render(*args):
 
 class Chart(unittest.TestCase):
 
+    def test_sandbox_resource_policy(self):
+        def configured(values):
+            return render("-f", "chart/example.yaml", "--set", values)
+
+        for bad in ("defaults.agent.cpuMillis=0", "maximum.memoryMiB=128",
+                    "defaults.gpu=true", "sharedGpu=mistyped"):
+            self.assertNotEqual(configured("sandboxResources." + bad).returncode, 0)
+        result = configured("sandboxResources.sharedGpu=true,sandboxResources.defaults.tools.cpuMillis=500")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        operator = next(d for d in yaml.safe_load_all(result.stdout)
+                        if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "agent-operator")
+        env = operator["spec"]["template"]["spec"]["containers"][0]["env"]
+        policy = json.loads(next(v["value"] for v in env if v["name"] == "GROVE_SANDBOX_RESOURCES"))
+        self.assertTrue(policy["sharedGpu"])
+        self.assertEqual(policy["defaults"]["tools"]["cpuMillis"], 500)
+        self.assertEqual(policy["defaults"]["agent"]["memoryMiB"], 4096)
+
     def test_audit_configuration(self):
         def configured(audit, *extra):
             return render("-f", "chart/example.yaml", "--set",

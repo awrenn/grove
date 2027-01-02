@@ -50,6 +50,46 @@ spec:
               owner:
                 nullable: true
                 type: string
+              resources:
+                description: Human-managed sandbox reservations and limits. Omit to inherit the deployment policy.
+                nullable: true
+                properties:
+                  agent:
+                    properties:
+                      cpuMillis:
+                        format: uint32
+                        minimum: 1.0
+                        type: integer
+                      memoryMiB:
+                        format: uint32
+                        minimum: 1.0
+                        type: integer
+                    required:
+                    - cpuMillis
+                    - memoryMiB
+                    type: object
+                  gpu:
+                    description: One shared GPU allocation for the agent's shell.
+                    type: boolean
+                  tools:
+                    description: Applied independently to each tools sandbox.
+                    properties:
+                      cpuMillis:
+                        format: uint32
+                        minimum: 1.0
+                        type: integer
+                      memoryMiB:
+                        format: uint32
+                        minimum: 1.0
+                        type: integer
+                    required:
+                    - cpuMillis
+                    - memoryMiB
+                    type: object
+                required:
+                - agent
+                - tools
+                type: object
               retired:
                 default: false
                 description: Permanent retirement. Blocks new work and requests a final encrypted archive.

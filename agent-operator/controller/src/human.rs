@@ -651,6 +651,26 @@ mod tests {
             .is_i64());
         objects.lock().await.get_mut("agents/owl").unwrap()["metadata"]["resourceVersion"] =
             json!("1");
+        let read = json!({"identity":"agent","action":"resources","name":"owl","uid":uid});
+        let current = request(&app, alice.clone(), read.clone()).await?;
+        assert_eq!(current["inherited"], true);
+        let mut edit = json!({"identity":"agent","action":"setResources","name":"owl","uid":uid,"previous":null,"resources":current["resources"]});
+        edit["resources"]["agent"]["cpuMillis"] = json!(500);
+        assert!(call(&app, &root, edit.clone()).await.is_err());
+        assert!(request(&app, bob.clone(), edit.clone()).await?["error"].is_string());
+        let mut stale = edit.clone();
+        stale["uid"] = json!("different");
+        assert!(request(&app, alice.clone(), stale).await?["error"].is_string());
+        assert_eq!(
+            request(&app, alice.clone(), edit.clone()).await?["saved"],
+            true
+        );
+        assert!(request(&app, alice.clone(), edit.clone()).await?["problem"].is_string());
+        let saved = request(&app, alice.clone(), read).await?;
+        assert_eq!(saved["resources"]["agent"]["cpuMillis"], 500);
+        edit["previous"] = saved["resources"].clone();
+        edit["resources"] = Value::Null;
+        assert_eq!(request(&app, alice.clone(), edit).await?["saved"], true);
         let manage = json!({"identity":"agent","action":"suspend","name":"owl","uid":uid});
         assert!(request(&app, bob, manage.clone()).await?["error"].is_string());
         assert_eq!(request(&app, alice.clone(), manage).await?["uid"], uid);

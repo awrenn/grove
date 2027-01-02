@@ -249,6 +249,10 @@ fn driver(cfg: &Value, claim: &str, class: Option<&str>) -> Value {
     let mut pod = json!({"node_selector":{"kubernetes.io/hostname":placement(cfg,claim)}});
     if let Some(name) = class {
         pod["runtime_class_name"] = json!(name);
+        if name == "grove-nvidia" {
+            // A physical GPU and an OpenShell time slice have the same resource key.
+            pod["node_selector"]["agents.grove/gpu-mode"] = json!("time-slicing");
+        }
     }
     json!({"kubernetes":{"pod":pod,"volumes":volumes,"containers":{"agent":{"volume_mounts":mounts}}}})
 }
@@ -565,6 +569,7 @@ async fn start(app: &App, run: &AgentRun, a: &Agent) -> Result<()> {
     let cfg = a.settings()?;
     let inference = a.inference()?;
     let class = a.runtime_class()?;
+    let allocation = a.allocation()?;
     let grants = tools(a, &cfg)?;
     let split = direct::enabled(&cfg, &grants)?;
     let server = repository::assign(app.db.lock().await.connection(), &settings()?, &a.id())?;
@@ -615,15 +620,14 @@ async fn start(app: &App, run: &AgentRun, a: &Agent) -> Result<()> {
         "--no-tty",
         "--restart-policy",
         "never",
-        "--cpu",
-        "2",
-        "--memory",
-        "4Gi",
+    ]);
+    let agent_class = allocation.configure_agent(&mut c, class.as_deref())?;
+    c.args([
         "--driver-config-json",
         &home_driver(
             &cfg,
             &claim,
-            class.as_deref(),
+            agent_class,
             &pvc_uid,
             shard.is_some(),
             &a.workload(),
@@ -1404,6 +1408,7 @@ mod tests {
                 pinned: None,
                 services: vec![],
                 max_queue_depth: None,
+                resources: None,
                 definition: Definition {
                     profiles: vec!["editor".into(), "reviewer".into()],
                     instructions: "Manage the project".into(),
@@ -1430,6 +1435,11 @@ mod tests {
     #[test]
     fn agent_isolation_selects_only_the_pod_runtime() {
         let cfg = json!({"runtime":"runtime","template":"template","node":"worker-1"});
+        let shared = driver(&cfg, "home", Some("grove-nvidia"));
+        assert_eq!(
+            shared["kubernetes"]["pod"]["node_selector"]["agents.grove/gpu-mode"],
+            "time-slicing"
+        );
         let mut secure = driver(&cfg, "home", Some("vm-test"));
         let standard = driver(&cfg, "home", None);
         let pod = secure["kubernetes"]["pod"].as_object_mut().unwrap();

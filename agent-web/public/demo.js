@@ -89,10 +89,31 @@ export function subscribe(callback) {
     true
   )
 }
+const allocations = new Map()
 export async function request(action, input) {
   if (action === 'history') return { runs: archive }
   const a = agents.get(input.uid)
   if (!a) throw Error('Unknown demo agent')
+  if (action === 'resources') {
+    const defaults = {
+      agent: { cpuMillis: 2000, memoryMiB: 4096 },
+      tools: { cpuMillis: 1000, memoryMiB: 1024 },
+      gpu: false,
+    }
+    return {
+      uid: a.uid,
+      inherited: !allocations.get(a.uid),
+      resources: allocations.get(a.uid) || defaults,
+      defaults,
+      secure: false,
+      sharedGpu: true,
+      maximum: { cpuMillis: 8000, memoryMiB: 32768 },
+    }
+  }
+  if (action === 'setResources') {
+    allocations.set(a.uid, input.resources)
+    return { uid: a.uid, saved: true }
+  }
   if (action !== 'mail') {
     const state = { suspend: 'Suspended', resume: 'Enabled', retire: 'Retired' }[action]
     agents.set(a.uid, { ...a, state })

@@ -38,6 +38,14 @@ companions:
   # Explicitly authorize a listener CA and certificate rotation from this exact domain.
   rotateFromDomain: ""
   useExistingTLS: false
+sandboxResources:
+  defaults:
+    agent: {cpuMillis: 2000, memoryMiB: 4096}
+    tools: {cpuMillis: 1000, memoryMiB: 1024}
+    gpu: false
+  maximum: {cpuMillis: 2000, memoryMiB: 4096}
+  # Requires grove-nvidia and a working time-sliced OpenShell driver.
+  sharedGpu: false
 isolation:
   # An existing Kubernetes RuntimeClass admitted by OpenShell.
   secureRuntimeClass: ""

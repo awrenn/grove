@@ -150,3 +150,28 @@ test('real TLS framing, browser sessions, authorization and streamed deltas', as
   assert.match(JSON.parse(expired.text).error, /session ended or changed/)
   assert.equal((await call('mail', mail, b)).status, 200)
 })
+
+test('resource editor only forwards typed allocations for the pinned agent', () => {
+  const target = { name: 'fern', uid: '123' }
+  const resources = {
+    agent: { cpuMillis: 500, memoryMiB: 2048 },
+    tools: { cpuMillis: 200, memoryMiB: 512 },
+    gpu: false,
+  }
+  const request = { ...target, resources, previous: null }
+  assert.deepEqual(command('/api/setResources', { ...request, secure: false, action: 'delete' }), {
+    ...request,
+    identity: 'agent',
+    action: 'setResources',
+  })
+  assert.throws(() => command('/api/setResources', { ...target, resources }))
+  assert.throws(() =>
+    command('/api/setResources', { ...request, resources: { ...resources, secure: false } })
+  )
+  assert.throws(() =>
+    command('/api/setResources', {
+      ...request,
+      resources: { ...resources, agent: { cpuMillis: 0, memoryMiB: 1 } },
+    })
+  )
+})

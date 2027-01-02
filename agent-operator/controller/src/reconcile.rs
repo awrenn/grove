@@ -168,6 +168,7 @@ impl App {
                 pinned: None,
                 services: vec![],
                 max_queue_depth: None,
+                resources: None,
                 definition,
                 runtime: None,
                 secure: None,

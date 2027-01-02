@@ -275,6 +275,7 @@ fn shortcuts(frame: &mut Frame, v: &View, f: &Fleet) {
     let retired = selected.is_some_and(Agent::retired);
     if v.page != Page::Runs && !retired {
         entries.push(("m", "Chat"));
+        entries.push(("u", "Resources"));
     }
     entries.push(("b", "Order"));
     entries.push((

@@ -1005,3 +1005,49 @@ dialog::backdrop {
   line-height: 1.5;
   color: var(--muted);
 }
+.details .line {
+  flex-wrap: wrap;
+}
+.sizing h2 {
+  overflow-wrap: anywhere;
+}
+.sizing small {
+  color: var(--muted);
+  display: block;
+  margin-top: 6px;
+}
+.sizes {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  align-items: center;
+  gap: 10px 6px;
+  margin: 22px 0 8px;
+}
+.sizes span {
+  color: var(--mint);
+  font-size: 12px;
+}
+.sizes input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 6px;
+  font-size: 16px;
+}
+.gpu-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+.gpu-option input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--mint);
+}
+.sizing .actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.sizing .actions button {
+  padding-inline: 9px;
+}

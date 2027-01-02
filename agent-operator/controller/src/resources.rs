@@ -172,6 +172,9 @@ pub struct AgentSpec {
     /// Maximum waiting runs, excluding active work. Zero disables waiting. Omit for unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_queue_depth: Option<u32>,
+    /// Human-managed sandbox reservations and limits. Omit to inherit the deployment policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<crate::sizing::Allocation>,
     pub definition: Definition,
     /// Use the deployment's secure RuntimeClass for the agent and tools sandboxes. Omit to inherit the deployment default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +295,24 @@ pub fn agent_crd(
 ) -> k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition {
     use kube::CustomResourceExt;
     let mut schema = serde_json::json!(Agent::crd());
+    // Structural CRDs prune unknown properties and disallow additionalProperties: false.
+    let sizes = &mut schema["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]
+        ["spec"]["properties"]["resources"];
+    sizes
+        .as_object_mut()
+        .unwrap()
+        .remove("additionalProperties");
+    // GPU inheritance is handled by serde. Shared CRD expansion excludes defaults.
+    sizes["properties"]["gpu"]
+        .as_object_mut()
+        .unwrap()
+        .remove("default");
+    for role in ["agent", "tools"] {
+        sizes["properties"][role]
+            .as_object_mut()
+            .unwrap()
+            .remove("additionalProperties");
+    }
     schema["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["x-kubernetes-validations"] = serde_json::json!([
         {"rule":"!has(oldSelf.spec.retired) || !oldSelf.spec.retired || (has(self.spec.retired) && self.spec.retired)", "message":"Retirement is permanent"},
         {"rule":"!has(self.spec.retired) || !self.spec.retired || self.metadata.name != 'shepherd'", "message":"Cannot retire the root agent"}

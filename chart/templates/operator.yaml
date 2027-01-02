@@ -7,6 +7,13 @@
 {{- if and .Values.isolation.defaultSecure (not (trim .Values.isolation.secureRuntimeClass)) }}
 {{- fail "isolation.defaultSecure requires isolation.secureRuntimeClass" }}
 {{- end }}
+{{- $budget := .Values.sandboxResources }}
+{{- range $role := list "agent" "tools" }}
+{{- $size := index $budget.defaults $role }}
+{{- if or (gt (int64 $size.cpuMillis) (int64 $budget.maximum.cpuMillis)) (gt (int64 $size.memoryMiB) (int64 $budget.maximum.memoryMiB)) }}
+{{- fail (printf "sandboxResources.defaults.%s exceeds sandboxResources.maximum" $role) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: agent-operator, namespace: {{ .Release.Namespace }}}
@@ -246,6 +253,7 @@ spec:
             - name: GROVE_BACKUP
               value: {{ dict "image" .Values.operator.image "imagePullSecrets" .Values.operator.imagePullSecrets "node" .Values.node "claimName" .Values.backups.claimName "recipients" .Values.backups.recipients | toJson | quote }}
 {{- end }}
+            - {name: GROVE_SANDBOX_RESOURCES, value: {{ .Values.sandboxResources | toJson | quote }}}
             - {name: GROVE_DEFAULT_SECURE, value: {{ .Values.isolation.defaultSecure | quote }}}
             - {name: GROVE_SECURE_RUNTIME_CLASS, value: {{ .Values.isolation.secureRuntimeClass | quote }}}
             - {name: SHARED_MIRRORS, value: directory}

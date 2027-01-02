@@ -32,6 +32,30 @@ export function command(path, input) {
     )
     return { name, uid, after, cutoff, conversation, body }
   }
+  if (path === '/api/resources') return { identity: 'agent', action: 'resources', name, uid }
+  if (path === '/api/setResources') {
+    for (const value of [input.resources, input.previous]) {
+      if (value === null) continue
+      check(typeof value?.gpu === 'boolean' && Object.keys(value).length === 3)
+      for (const size of [value.agent, value.tools]) {
+        check(
+          size &&
+            Object.keys(size).length === 2 &&
+            [size.cpuMillis, size.memoryMiB].every(
+              (n) => Number.isSafeInteger(n) && n > 0 && n <= 4294967295
+            )
+        )
+      }
+    }
+    return {
+      identity: 'agent',
+      action: 'setResources',
+      name,
+      uid,
+      previous: input.previous,
+      resources: input.resources,
+    }
+  }
   check(['/api/suspend', '/api/resume', '/api/retire'].includes(path), 404)
   if (path === '/api/retire') check(input.confirm === name)
   return { identity: 'agent', action: path.slice(5), name, uid }

@@ -56,6 +56,7 @@ fn resolve_context(explicit: Option<String>) -> Result<String> {
 }
 
 mod manage;
+mod sizing;
 mod token;
 fn main() -> Result<()> {
     let mut context = None;
@@ -500,12 +501,12 @@ fn watch(
         notice = None;
         match key.code {
             K::Char('S') if key.kind == KeyEventKind::Press => v.toggle_suspended(&f),
-            K::Char('s' | 'R' | 'w' | 'm')
+            K::Char('s' | 'u' | 'R' | 'w' | 'm')
                 if v.page != Page::Runs && f.agent(&v.selected).is_some_and(|a| a.retired()) =>
             {
                 notice = Some("Retirement is permanent");
             }
-            K::Char('s' | 'R')
+            K::Char('s' | 'u' | 'R')
                 if v.page != Page::Runs
                     && key.kind == KeyEventKind::Press
                     && !key
@@ -517,6 +518,8 @@ fn watch(
                 } else if let Some(a) = f.agent(&v.selected) {
                     if a.state == "Deleting" {
                         notice = Some("Agent is already deleting");
+                    } else if key.code == K::Char('u') {
+                        dialog = Some(manage::Dialog::resources(a, &chat_target));
                     } else if key.code == K::Char('R') {
                         if a.name == "shepherd" {
                             notice = Some("The root agent cannot retire");

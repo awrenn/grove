@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 enum Stage {
     Confirm,
-    Sending(mpsc::Receiver<Result<()>>),
+    Editing(sizing::Editor),
+    Sending(mpsc::Receiver<Result<Value>>),
     Done(String),
 }
 
@@ -36,6 +37,24 @@ impl Dialog {
         }
     }
 
+    fn start(target: &(String, String), req: Value) -> Stage {
+        let (tx, rx) = mpsc::channel();
+        let (ctx, ns) = target.clone();
+        thread::spawn(move || {
+            let _ = tx.send(send(&ctx, &ns, req));
+        });
+        Stage::Sending(rx)
+    }
+    pub fn resources(a: &Agent, target: &(String, String)) -> Self {
+        Self {
+            action: "resources",
+            stage: Self::start(
+                target,
+                json!({"identity":"agent","action":"resources","name":a.name,"uid":a.uid}),
+            ),
+            ..Self::new(a)
+        }
+    }
     pub fn retire(a: &Agent) -> Self {
         Self {
             action: "retire",
@@ -74,6 +93,29 @@ impl Dialog {
         match self.stage {
             Stage::Sending(_) => return false,
             Stage::Done(_) => return matches!(key, K::Enter | K::Esc),
+            Stage::Editing(ref mut editor) => {
+                if key == K::Esc {
+                    return true;
+                }
+                if area.width < 52 || area.height < 18 {
+                    return false;
+                }
+                if key != K::Enter {
+                    editor.key(key);
+                    return false;
+                }
+                if !current.is_some_and(|a| {
+                    a.uid == self.uid
+                        && a.name == self.name
+                        && !a.retired()
+                        && a.state != "Deleting"
+                }) {
+                    self.stage = Stage::Done("Selection changed. Reopen resources.".into());
+                } else if let Ok(req) = editor.save(&self.name, &self.uid) {
+                    self.stage = Self::start(target, req);
+                }
+                return false;
+            }
             Stage::Confirm => {}
         }
         if key == K::Esc {
@@ -99,14 +141,7 @@ impl Dialog {
         if key == K::Enter {
             self.stage = match self.request(current) {
                 Err(e) => Stage::Done(e.to_string()),
-                Ok(req) => {
-                    let (tx, rx) = mpsc::channel();
-                    let (ctx, ns) = target.clone();
-                    thread::spawn(move || {
-                        let _ = tx.send(send(&ctx, &ns, req));
-                    });
-                    Stage::Sending(rx)
-                }
+                Ok(req) => Self::start(target, req),
             };
         }
         false
@@ -117,7 +152,20 @@ impl Dialog {
             return false;
         };
         let result = match rx.try_recv() {
-            Ok(Ok(())) => format!("Operator accepted the {} request.", self.action),
+            Ok(Ok(v)) if self.action == "resources" => {
+                self.stage = if let Some(msg) = v["problem"].as_str() {
+                    Stage::Done(msg.into())
+                } else if v["saved"] == true {
+                    Stage::Done("Resources saved for new runs.".into())
+                } else {
+                    match sizing::Editor::new(v) {
+                        Ok(e) => Stage::Editing(e),
+                        Err(e) => Stage::Done(e.to_string()),
+                    }
+                };
+                return true;
+            }
+            Ok(Ok(_)) => format!("Operator accepted the {} request.", self.action),
             Ok(Err(e)) => format!("Request failed · {e}"),
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(_) => "Result unknown. Check agent state.".into(),
@@ -130,15 +178,19 @@ impl Dialog {
         let area = frame.area();
         let color = Color::LightCyan;
         let w = area.width.min(self.width().max(58));
-        let h = area.height.min(10);
+        let editing = matches!(self.stage, Stage::Editing(_));
+        let h = area.height.min(if editing { 18 } else { 10 });
         let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
         frame.render_widget(Clear, rect);
-        if area.width < self.width() || area.height < 10 {
+        if (editing && (area.width < 52 || area.height < 18))
+            || (!editing && (area.width < self.width() || area.height < 10))
+        {
             frame.render_widget(Paragraph::new("Enlarge window · Esc cancel"), rect);
             return;
         }
         let mut lines = vec![Line::from(self.name.as_str()).bold(), Line::default()];
         match &self.stage {
+            Stage::Editing(e) => lines.extend(e.lines()),
             Stage::Confirm if self.action == "retire" => {
                 lines.push(
                     Line::from("Permanent. Children move to the parent.").fg(Color::LightRed),
@@ -175,7 +227,7 @@ impl Dialog {
     }
 }
 
-fn send(ctx: &str, ns: &str, req: Value) -> Result<()> {
+fn send(ctx: &str, ns: &str, req: Value) -> Result<Value> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -188,7 +240,7 @@ fn send(ctx: &str, ns: &str, req: Value) -> Result<()> {
                     reply["uid"] == uid,
                     "Unexpected response. Check agent state."
                 );
-                Ok(())
+                Ok(reply)
             })
             .await
             .context("Timed out. Check agent state before retrying.")?

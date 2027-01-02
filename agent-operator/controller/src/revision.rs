@@ -32,6 +32,8 @@ pub struct Launch {
     definition: Definition,
     runtime: Option<RuntimePolicy>,
     secure: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<crate::sizing::Allocation>,
     pub runtime_class: Option<String>,
     pub capabilities: Vec<String>,
     services: Vec<String>,
@@ -114,6 +116,7 @@ impl Launch {
             definition: a.spec.definition.clone(),
             runtime: a.spec.runtime.clone(),
             secure: a.spec.secure,
+            resources: Some(a.allocation()?).filter(|r| *r != Default::default()),
             runtime_class: a.runtime_class()?,
             capabilities,
             services: a.spec.services.clone(),
@@ -181,6 +184,7 @@ impl AgentRevision {
         a.spec.definition = l.definition.clone();
         a.spec.runtime = l.runtime.clone();
         a.spec.secure = l.secure;
+        a.spec.resources = l.resources;
         a.spec.services = l.services.clone();
         a.spec.pinned = Some(Box::new(l.clone()));
         Ok(())
@@ -828,6 +832,51 @@ mod tests {
             crate::api::dispatch(&app, &token, json!({"action":"get_self"}))
                 .await
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sandbox_sizes_are_pinned_without_changing_legacy_digests() -> Result<()> {
+        let (app, _, _) = fixture().await;
+        let neighbor = app.agents.get(ROOT).await?;
+        let before = Launch::resolve(&neighbor)?.digest()?;
+        let mut a = app
+            .create_agent(
+                "sized",
+                Definition {
+                    instructions: "observe".into(),
+                    ..Default::default()
+                },
+                &app.root,
+                &app.root,
+            )
+            .await?;
+        let old = Launch::resolve(&a)?;
+        assert!(serde_json::to_value(&old)?.get("resources").is_none());
+        let mut sizes = a.allocation()?;
+        sizes.tools.cpu_millis = 350;
+        sizes.agent.memory_mib = 1024;
+        a.spec.resources = Some(sizes);
+        let launch = Launch::resolve(&a)?;
+        let digest = launch.digest()?;
+        assert_ne!(digest, old.digest()?);
+        let revision = AgentRevision::new(
+            "test",
+            AgentRevisionSpec {
+                agent_uid: a.id(),
+                number: 2,
+                digest,
+                agent_generation: None,
+                configuration: launch,
+            },
+        );
+        a.spec.resources = None;
+        revision.apply(&mut a)?;
+        assert_eq!(a.allocation()?, sizes);
+        assert_eq!(
+            Launch::resolve(&app.agents.get(ROOT).await?)?.digest()?,
+            before
         );
         Ok(())
     }

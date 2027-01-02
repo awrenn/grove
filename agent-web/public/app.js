@@ -623,6 +623,7 @@ function details({ agent: a, run }) {
   if (!['Retiring', 'Retired'].includes(a.state)) {
     const controls = el('div', '', 'line')
     controls.append(
+      button('Resources', () => resources(a)),
       button(a.state === 'Suspended' ? 'Resume' : 'Suspend', () => manage(a)),
       button('Retire', () => manage(a, true), 'red')
     )
@@ -670,6 +671,124 @@ function prompt(title, text, accept, fn, typed) {
       go.click()
     }
   }
+}
+async function resources(a) {
+  if (!a || ['Deleting', 'Retiring', 'Retired'].includes(a.state)) return
+  const target = { name: a.name, uid: a.uid }
+  const dialog = $('#prompt')
+  const viewId = sessionView
+  let info
+  try {
+    info = await api('resources', target)
+  } catch (e) {
+    return toast(e.message)
+  }
+  if (viewId !== sessionView || document.querySelector('dialog[open]') || !fleet.agents.has(a.uid))
+    return
+  const form = el('form', '', 'sizing')
+  const heading = el('h2', a.name + ' · Resources')
+  const source = el('small')
+  const note = el('p')
+  note.setAttribute('role', 'status')
+  const grid = el('div', '', 'sizes')
+  grid.append(el('span', 'Sandbox'), el('span', 'CPU (m)'), el('span', 'RAM (MiB)'))
+  for (const role of ['agent', 'tools']) {
+    grid.append(el('strong', role === 'agent' ? 'Agent' : 'Each tool pod'))
+    for (const key of ['cpuMillis', 'memoryMiB']) {
+      const input = el('input')
+      input.type = 'number'
+      input.inputMode = 'numeric'
+      input.min = 1
+      input.max = info.maximum[key]
+      input.required = true
+      input.name = role + '-' + key
+      input.setAttribute(
+        'aria-label',
+        role + (key === 'cpuMillis' ? ' CPU millicores' : ' memory MiB')
+      )
+      grid.append(input)
+    }
+  }
+  const gpu = el('input')
+  gpu.type = 'checkbox'
+  const gpuLabel = el('label', '', 'gpu-option')
+  gpuLabel.append(gpu, el('span', 'Agent GPU · 1 time slice'))
+  const allowed = info.sharedGpu && !info.secure
+  const hint = el(
+    'small',
+    allowed
+      ? 'GPU memory is shared.'
+      : info.secure
+      ? 'GPU unavailable with secure isolation.'
+      : 'GPU sharing disabled by deployment.'
+  )
+  const actions = el('div', '', 'actions')
+  const save = el('button', 'Save', 'primary')
+  save.type = 'submit'
+  const cancel = button('Cancel', () => dialog.close())
+  const reset = button('Defaults', () => load(info.defaults, true))
+  cancel.type = reset.type = 'button'
+  actions.append(reset, cancel, save)
+  const input = (role, key) => form.elements.namedItem(role + '-' + key)
+  let inherit,
+    saving = false
+  function mode(defaults) {
+    inherit = defaults
+    source.textContent =
+      (info.secure ? 'Secure' : 'Standard') + ' · ' + (inherit ? 'Deployment defaults' : 'Custom')
+    save.disabled = saving || (gpu.checked && !allowed)
+  }
+  function load(values, defaults) {
+    for (const role of ['agent', 'tools'])
+      for (const key of ['cpuMillis', 'memoryMiB']) input(role, key).value = values[role][key]
+    gpu.checked = values.gpu
+    gpu.disabled = !allowed && !gpu.checked
+    mode(defaults)
+  }
+  form.oninput = () => mode(false)
+  const size = (role) => ({
+    cpuMillis: input(role, 'cpuMillis').valueAsNumber,
+    memoryMiB: input(role, 'memoryMiB').valueAsNumber,
+  })
+  form.onsubmit = async (event) => {
+    event.preventDefault()
+    if (save.disabled || viewId !== sessionView) return
+    saving = true
+    save.disabled = true
+    const values = inherit ? null : { agent: size('agent'), tools: size('tools'), gpu: gpu.checked }
+    try {
+      const result = await api('setResources', {
+        ...target,
+        previous: info.inherited ? null : info.resources,
+        resources: values,
+      })
+      if (!result.saved) throw Error(result.problem || 'Unable to save resources.')
+      if (dialog.contains(form)) dialog.close()
+      toast('Resources saved for new runs')
+    } catch (e) {
+      note.textContent = e.message
+      saving = false
+      mode(inherit)
+    }
+  }
+  note.textContent = 'Requests equal limits. Changes apply to new runs. 1000m = 1 CPU.'
+  form.append(
+    heading,
+    source,
+    grid,
+    el(
+      'small',
+      'Per sandbox · max ' + info.maximum.cpuMillis + 'm / ' + info.maximum.memoryMiB + ' MiB'
+    ),
+    gpuLabel,
+    hint,
+    note,
+    actions
+  )
+  load(info.resources, info.inherited)
+  dialog.onkeydown = null
+  dialog.replaceChildren(form)
+  dialog.showModal()
 }
 function manage(a, retire = false) {
   if (!a || ['Retiring', 'Retired'].includes(a.state)) return
@@ -780,7 +899,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === '?')
     prompt(
       'Keyboard shortcuts',
-      '1 Tree   2 Runs   3 Field   c Cycle\n↑ ↓ Select   ← → Fold   g G First / last\n/ Search   z Cave   r Refresh\nm Chat   w Create subagent\ns Suspend / resume   Shift+S Show hidden\nShift+R Retire   Esc Back',
+      '1 Tree   2 Runs   3 Field   c Cycle\n↑ ↓ Select   ← → Fold   g G First / last\n/ Search   z Cave   r Refresh\nm Chat   w Create subagent   u Resources\ns Suspend / resume   Shift+S Show hidden\nShift+R Retire   Esc Back',
       'Close',
       () => {}
     )
@@ -788,6 +907,7 @@ document.addEventListener('keydown', (e) => {
   else if (view === 'runs' && k === 'PageUp') $('#prev').click()
   else if (!a) return
   else if (k === 'm' || k === 'w') chat(a, k === 'w')
+  else if (k === 'u') resources(a)
   else if (k === 's' || k === 'R') manage(a, k === 'R')
   else if (['j', 'k', 'ArrowDown', 'ArrowUp', 'g', 'G'].includes(k)) {
     const i =

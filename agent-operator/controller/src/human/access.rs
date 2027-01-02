@@ -346,6 +346,38 @@ pub(super) async fn handle(app: &App, caller: sessions::Caller<'_>, v: &Value) -
         ..Default::default()
     };
     match op {
+        "resources" | "setResources" => {
+            let policy = crate::sizing::Policy::load()?;
+            let secure = a.runtime_class()?.is_some();
+            let current = a.spec.resources.unwrap_or(policy.defaults);
+            let mut current_response = json!({"uid":uid,"resources":current,"secure":secure,"inherited":a.spec.resources.is_none(),"defaults":policy.defaults,"maximum":policy.maximum,"sharedGpu":policy.shared_gpu});
+            if op == "resources" {
+                return Ok(current_response);
+            }
+            if v["previous"] != json!(a.spec.resources)
+                || !v.as_object().is_some_and(|o| o.contains_key("previous"))
+            {
+                current_response["problem"] = json!("Resources changed. Reopen the editor.");
+                return Ok(current_response);
+            }
+            let requested: Option<crate::sizing::Allocation> =
+                serde_json::from_value(v.get("resources").context("missing resources")?.clone())?;
+            if let Err(e) = policy.check(requested.unwrap_or(policy.defaults), secure) {
+                current_response["problem"] = json!(e.to_string());
+                return Ok(current_response);
+            }
+            let updated = app
+                .agents
+                .patch(
+                    name,
+                    &PatchParams::default(),
+                    &Patch::Merge(json!({"metadata":guard()?,"spec":{"resources":requested}})),
+                )
+                .await?;
+            ensure!(updated.spec.resources == requested, "update Agent CRD");
+            app.inventory.edited(&uid, Some(&updated));
+            return Ok(json!({"uid":uid,"saved":true}));
+        }
         "retire" => {
             ensure!(
                 uid != app.root && !a.annotations().contains_key(crate::reconcile::TEMPORARY),

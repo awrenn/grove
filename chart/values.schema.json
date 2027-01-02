@@ -1,7 +1,33 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
+  "definitions": {
+    "sandboxSize": {
+      "type": "object", "additionalProperties": false,
+      "required": ["cpuMillis", "memoryMiB"],
+      "properties": {
+        "cpuMillis": {"type":"integer","minimum":1,"maximum":4294967295},
+        "memoryMiB": {"type":"integer","minimum":1,"maximum":4294967295}
+      }
+    }
+  },
   "properties": {
+    "sandboxResources": {
+      "type":"object","additionalProperties":false,
+      "required":["defaults","maximum","sharedGpu"],
+      "properties":{
+        "defaults":{
+          "type":"object","additionalProperties":false,"required":["agent","tools","gpu"],
+          "properties":{
+            "agent":{"$ref":"#/definitions/sandboxSize"},
+            "tools":{"$ref":"#/definitions/sandboxSize"},
+            "gpu":{"enum":[false]}
+          }
+        },
+        "maximum":{"$ref":"#/definitions/sandboxSize"},
+        "sharedGpu":{"type":"boolean"}
+      }
+    },
     "backups": {
       "type":"object","additionalProperties":false,
       "properties":{

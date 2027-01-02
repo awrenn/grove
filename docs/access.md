@@ -123,3 +123,43 @@ operator database backup access. See [backup policies](backups.md).
 ## Application grants
 
 The enrolled device calls the agent API with action `token`, name, uid and service. The operator resolves the required role from the catalog and checks exactly one binding. The operator publishes service keys and token revocations in the Agent's UID-named `AgentTrust`. Verify the EdDSA signature with the expected agent's public key, type `grove-agent+jwt`, issuer `grove`, audience `grove-agent`, agent_uid, service, subject, issuance and expiration. Check the token ID against revocations. The signed grant contains the role, binding, group and account revisions, and public metadata. The gateway enforces grants and keys at admission. Administrators can disconnect existing streams by user. See [issuance and revocation](wake-gateway.md).
+
+## Sandbox resources
+
+Select an agent and press **u** in the TUI or open **Resources** in the web app.
+Use Tab to move between fields, **d** to inherit deployment defaults, and Enter to save.
+In the browser choose Defaults and Save to restore inheritance. Only a human with
+operator access to that agent can edit resources. The root requires admin access.
+Agent tools cannot change these settings. New runs use the updated revision.
+An active sandbox keeps its original allocation.
+
+The deployment sets `sandboxResources.defaults`, `sandboxResources.maximum` and
+`sandboxResources.sharedGpu` in Helm. Apply the updated Agent CRD before upgrading
+the controller. The chart preserves a 2000m CPU / 4096 MiB agent and 1000m CPU /
+1024 MiB per tools sandbox. Each sandbox has a default ceiling of 2000m and
+4096 MiB. Raise the ceiling in Helm for larger workloads. Requests equal limits.
+Kubernetes adds RuntimeClass overhead per secure pod.
+
+An Agent can override the defaults with one complete allocation. Omit
+`spec.resources` to follow future default changes.
+
+```yaml
+spec:
+  resources:
+    agent: {cpuMillis: 750, memoryMiB: 2048}
+    tools: {cpuMillis: 250, memoryMiB: 512}
+    gpu: false
+```
+
+The human API actions take the Agent name and UID. Read `resources` first.
+Send `setResources` with `previous` set to the returned allocation (null when
+inherited) and `resources` set to the desired allocation or null. Check for
+`saved: true`. A `problem` response means the change was rejected.
+
+A GPU-enabled deployment must provide the OpenShell-approved `grove-nvidia`
+RuntimeClass and a working time-sliced `nvidia.com/gpu` device plugin.
+The node must carry `agents.grove/gpu-mode=time-slicing` only while serving
+that configuration. Enable `sandboxResources.sharedGpu` only after validating the GPU claim path.
+The operator requests one time slice for the standard agent sandbox only.
+Tools remain CPU-only. Secure agents reject GPU allocation. The editor never
+changes isolation. Time slicing does not isolate GPU memory or faults.

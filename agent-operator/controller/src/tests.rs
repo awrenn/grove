@@ -90,6 +90,11 @@ pub(crate) async fn serve(
                         obj["data"]=v["data"].clone();
                         obj["data"].as_object_mut().unwrap().retain(|_,v| !v.is_null());
                     } else if v.get("status").is_some(){obj["status"]=v["status"].clone();}
+                    else if let Some(resources)=v["spec"].get("resources"){
+                        assert_eq!(v["metadata"]["uid"],obj["metadata"]["uid"]);
+                        assert_eq!(v["metadata"]["resourceVersion"],obj["metadata"]["resourceVersion"]);
+                        obj["spec"]["resources"]=resources.clone();
+                    }
                     else if let Some(retired)=v["spec"]["retired"].as_bool(){
                         assert_eq!(v["metadata"]["uid"],obj["metadata"]["uid"]);
                         obj["spec"]["retired"]=json!(retired);

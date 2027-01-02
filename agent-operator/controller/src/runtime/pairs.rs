@@ -193,6 +193,7 @@ struct Plan {
 
 #[derive(Deserialize)]
 struct Launch {
+    size: crate::sizing::Size,
     policy: Value,
     driver: Value,
     image: String,
@@ -257,13 +258,10 @@ impl Plan {
             "--no-tty",
             "--restart-policy",
             "always",
-            "--cpu",
-            "1",
-            "--memory",
-            "1Gi",
             "--driver-config-json",
             &launch.driver.to_string(),
         ]);
+        launch.size.args(&mut cmd);
         if self.name.starts_with("md-") || self.name.starts_with("ms-") {
             let run = launch.env.get("RUN_ID").context("missing direct run")?;
             if self.name.starts_with("ms-") {
@@ -311,6 +309,12 @@ async fn plan(app: &App, row: &Value, provision: bool, site: bool) -> Result<Pla
     let run = super::plan::field(&row["labels"], RUN)?;
     let revision = crate::revision::for_run(app.db.lock().await.connection(), run)?
         .context("missing pinned tools revision")?;
+    let size = revision
+        .spec
+        .configuration
+        .resources
+        .unwrap_or_default()
+        .tools;
     let (cfg, inference) = super::plan::inputs(revision, row, &settings()?)?;
     let data = super::plan::build_for(row, &cfg, site)?;
     let mut plan: Plan = serde_json::from_value(data.clone())?;
@@ -319,6 +323,7 @@ async fn plan(app: &App, row: &Value, provision: bool, site: bool) -> Result<Pla
             super::plan::expected_owner_policy(&app.client, row, &cfg, &data, &inference).await?,
         );
         let mut launch = Launch {
+            size,
             env: serde_json::from_value(data["env"].clone())?,
             providers: data["grants"]
                 .as_object()
@@ -878,7 +883,7 @@ mod tests {
             json!({"owner":owner.to_string(),"name":name(owner),"version":"b".repeat(20)});
         let preview: Plan = serde_json::from_value(data.clone()).unwrap();
         assert!(preview.create(Command::new(CLI), "/policy", None).is_err());
-        data["launch"] = json!({"image":"code","entrypoint":["/runtime/tools","serve"],"driver":{},"policy":{},"providers":["run-abc","memory-abc"],"env":{"RUN_ID":"abc"}});
+        data["launch"] = json!({"size":{"cpuMillis":350,"memoryMiB":768},"image":"code","entrypoint":["/runtime/tools","serve"],"driver":{},"policy":{},"providers":["run-abc","memory-abc"],"env":{"RUN_ID":"abc"}});
         let mut plan: Plan = serde_json::from_value(data.clone()).unwrap();
         let run = Uuid::new_v4().to_string();
         data["name"] = json!(direct::peer(&run).unwrap());
@@ -892,6 +897,9 @@ mod tests {
             .get_args()
             .map(|s| s.to_str().unwrap())
             .collect();
+        assert!(args
+            .windows(4)
+            .any(|w| w == ["--cpu", "350m", "--memory", "768Mi"]));
         assert!(args.windows(2).any(|w| w == ["--expose", "8787"]));
         assert_eq!(args.iter().filter(|a| **a == "--expose").count(), 1);
         let group = Group::fixture("a", "abc");
