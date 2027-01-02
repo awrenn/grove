@@ -51,6 +51,9 @@ export function app({ origin, bridge, demo = false, passkeys = false }) {
       'passkeys.js',
       'style.css',
       'model.js',
+      'navigation.js',
+      'navigation.wasm',
+      'preferences.js',
       'art.js',
       'chat.js',
       'tree.svg',
@@ -70,7 +73,7 @@ export function app({ origin, bridge, demo = false, passkeys = false }) {
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     )
     const json = (data, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -92,9 +95,13 @@ export function app({ origin, bridge, demo = false, passkeys = false }) {
       if (req.method === 'GET' && assets.has(path)) {
         res.setHeader(
           'Content-Type',
-          { js: 'text/javascript', html: 'text/html', css: 'text/css', svg: 'image/svg+xml' }[
-            path.split('.').pop()
-          ]
+          {
+            wasm: 'application/wasm',
+            js: 'text/javascript',
+            html: 'text/html',
+            css: 'text/css',
+            svg: 'image/svg+xml',
+          }[path.split('.').pop()]
         )
         return res.end(assets.get(path))
       }
@@ -231,8 +238,8 @@ export function app({ origin, bridge, demo = false, passkeys = false }) {
                 req.url === '/api/login'
                   ? 'Grove couldn’t verify the API key. Paste the full key or use a passkey.'
                   : req.url === '/api/passkey-login'
-                    ? 'Grove couldn’t verify the passkey. Choose the passkey saved for this site or use your API key.'
-                    : 'Your session ended or changed. Sign in again.',
+                  ? 'Grove couldn’t verify the passkey. Choose the passkey saved for this site or use your API key.'
+                  : 'Your session ended or changed. Sign in again.',
               403: 'Access denied.',
               429: 'Too many sessions.',
               502: 'Gateway unavailable. Check delivery before retrying.',

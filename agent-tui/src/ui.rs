@@ -1,3 +1,4 @@
+mod navigation;
 pub mod state;
 mod wizard;
 pub(crate) use wizard::draw as draw_wizard;

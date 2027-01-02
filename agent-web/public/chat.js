@@ -7,6 +7,9 @@ const dialog = $('#conversation'),
   compose = $('#compose'),
   messages = $('#messages')
 let current
+export function openMailbox() {
+  return current && !current.tower ? current.a.uid : undefined
+}
 const fields = () => Object.fromEntries(new FormData(paper))
 function payload(draft) {
   return {

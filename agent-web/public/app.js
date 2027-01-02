@@ -1,7 +1,17 @@
 import { usePasskey, cliRequest } from './passkeys.js'
-import { Fleet, hidden, active } from './model.js'
+import { Fleet, hidden } from './model.js'
 import { avatar, landscape } from './art.js'
-import { openChat, interrupt, incoming } from './chat.js'
+import { openChat, openMailbox, interrupt, incoming } from './chat.js'
+
+import {
+  loadNavigation,
+  restoreField,
+  selection,
+  resume,
+  views,
+  visibleRows,
+} from './navigation.js'
+import { navigationStore } from './preferences.js'
 
 const $ = (q) => document.querySelector(q)
 const icons = {
@@ -65,7 +75,52 @@ const rowsBox = $('#rows'),
   main = $('main'),
   detail = $('#detail'),
   search = $('#search')
-const views = ['tree', 'runs', 'field']
+let store, restoring, saveTimer
+let listTop = 0,
+  wallLeft = 0
+
+function position() {
+  // Mobile hides the list while inspecting an agent. A hidden element
+  // reports zero even if the user had scrolled before opening the panel.
+  if (rowsBox.clientHeight) {
+    listTop = rowsBox.scrollTop
+    const wall = rowsBox.querySelector('.wall')
+    if (wall) wallLeft = wall.scrollLeft
+  }
+}
+function capture() {
+  position()
+  return {
+    view,
+    uid,
+    runId,
+    show,
+    cave,
+    folded: [...folded],
+    inspect: mobile.matches && main.classList.contains('inspecting'),
+    mailbox: !!uid && openMailbox() === uid,
+    top: listTop,
+    wallLeft,
+    detailTop: detail.scrollTop,
+  }
+}
+function saveNavigation() {
+  clearTimeout(saveTimer)
+  if (store && online && !restoring) store.save(capture())
+}
+function scheduleSave() {
+  if (!store || restoring || !online) return
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(saveNavigation, 120)
+}
+window.addEventListener('pagehide', saveNavigation)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) saveNavigation()
+})
+rowsBox.addEventListener('scroll', scheduleSave, true)
+detail.addEventListener('scroll', scheduleSave)
+$('#conversation').addEventListener('close', scheduleSave)
+
 const toast = (text) => {
   $('#toast').textContent = text
   $('#toast').hidden = false
@@ -90,8 +145,11 @@ function status(text, ok = false) {
   $('#connection').classList.toggle('live', ok)
   online = ok
 }
-function clear() {
+function clear(reconnecting = false) {
+  clearTimeout(saveTimer)
+  clearTimeout(wakeTimer)
   source?.close()
+  if (!reconnecting) source = undefined
   clearTimeout(retry)
   pending++
   interrupt()
@@ -108,6 +166,9 @@ function clear() {
   rows = []
 }
 function signIn(message = '') {
+  saveNavigation()
+  store = restoring = undefined
+  listTop = wallLeft = 0
   clear()
   main.hidden = true
   status('Signed out')
@@ -137,8 +198,15 @@ $('#login').onsubmit = async (e) => {
     submit.disabled = false
   }
 }
-function start({ user, view }) {
-  sessionView = view || ''
+function start({ user, view: session }) {
+  sessionView = session || ''
+  store = navigationStore(user)
+  restoring = store?.load()
+  if (restoring) {
+    view = restoring.view
+    show = restoring.show
+    cave = restoring.cave
+  }
   $('#gate').hidden = true
   $('footer').hidden = $('nav').hidden = main.hidden = false
   $('#profile').hidden = !!demo
@@ -170,7 +238,12 @@ function connect() {
   }
   events.onerror = async () => {
     if (events !== source) return
-    clear()
+    if (!restoring) {
+      restoring = capture()
+      store?.save(restoring)
+    }
+    // Keep the closed source as a generation guard while checking the session.
+    clear(true)
     status('Reconnecting')
     rowsBox.append(el('p', 'Live feed unavailable. Retrying…', 'empty'))
     try {
@@ -194,6 +267,13 @@ function update(change, snapshot = false) {
       return !old || old.owner !== a.owner || old.name !== a.name || hidden(old) !== hidden(a)
     })
   const touched = fleet.apply(change, snapshot)
+  if (snapshot && restoring) {
+    folded.clear()
+    for (const id of restoring.folded) if (fleet.agents.has(id)) folded.add(id)
+    if (view === 'field')
+      cave = restoreField(restoring, fleet.agents, (agent) => Date.now() >= fleet.sleepAt(agent))
+    if (view !== 'runs') return render(restoring)
+  }
   if (!structure && view === 'tree') {
     for (const id of touched) {
       const row = treeRows.get(id)
@@ -204,7 +284,7 @@ function update(change, snapshot = false) {
       avatar(node.querySelector('canvas'), a)
       node.querySelector('small').textContent =
         a.profiles?.join(' + ') || a.runtime || a.uid.slice(0, 8)
-      node.querySelector('.dot').replaceWith(badge(phaseOf(a)))
+      node.querySelector('.dot').replaceWith(badge(fleet.phase(a, Date.now())))
       if (id === uid) details(row)
     }
     incoming(null)
@@ -229,18 +309,23 @@ async function historyPage(n) {
   const key = ++pending
   try {
     const result = await api('history', { cursor: pages[n] })
-    if (key !== pending) return
+    if (key !== pending || view !== 'runs') return
     page = n
     fleet.archive = result.runs
     pages.length = n + 1
     if (result.continue) pages.push(result.continue)
-    render()
+    render(restoring)
   } catch (e) {
-    if (key === pending) toast(e.message)
+    if (key === pending) {
+      if (restoring) render(restoring)
+      toast(e.message)
+    }
   }
 }
 function switchView(next) {
   if (!online) return
+  restoring = undefined
+  pending++
   main.classList.remove('inspecting')
   view = next
   search.value = ''
@@ -276,6 +361,8 @@ function badge(text) {
   return el('span', text, 'dot ' + color)
 }
 function select(row, inspect = true) {
+  restoring = undefined
+  position()
   uid = row.agent.uid
   runId = row.run?.uid
   if (inspect) main.classList.add('inspecting')
@@ -284,17 +371,13 @@ function select(row, inspect = true) {
   row.node.scrollIntoView({ block: 'nearest' })
   details(row)
   detail.scrollTop = 0
+  scheduleSave()
 }
 function fold(a, value = !folded.has(a.uid)) {
   if (value) folded.add(a.uid)
   else folded.delete(a.uid)
   render()
 }
-const busy = (a) => fleet.owned(a.uid, 'run').some(active)
-const sleep = (a) =>
-  hidden(a) ||
-  !!(a.created && !busy(a) && Date.now() / 1000 - Math.max(a.created, a.last_run || 0) >= 1800)
-const phaseOf = (a) => (hidden(a) ? a.state : busy(a) ? 'Running' : sleep(a) ? 'Sleeping' : a.state)
 // Keep the visible drawings stable when fleet events rebuild the field.
 function updateWall(wall) {
   const remaining = wall.scrollWidth - wall.clientWidth - wall.scrollLeft
@@ -328,34 +411,23 @@ function gallery(canvas, wall) {
   return scene
 }
 let wakeTimer
-function render() {
+function render(saved) {
   if (!online) return
   document
     .querySelectorAll('[data-view]')
     .forEach((b) => b.setAttribute('aria-current', b.dataset.view === view))
   const query = search.value.toLowerCase().trim()
-  const runs =
-    view !== 'runs'
-      ? []
-      : [
-          ...new Map([...fleet.archive, ...fleet.runs.values()].map((r) => [r.uid, r])).values(),
-        ].sort((a, b) => b.started.localeCompare(a.started))
-  treeRows.clear()
-  clearTimeout(wakeTimer)
   const field = view === 'field',
     history = view === 'runs'
-  rows = history
-    ? runs.flatMap((run) => {
-        const agent = fleet.agents.get(run.agent)
-        return agent &&
-          (show || !hidden(agent)) &&
-          (run.name + ' ' + agent.name + ' ' + run.phase).toLowerCase().includes(query)
-          ? [{ agent, run }]
-          : []
-      })
-    : fleet
-        .tree(field ? new Set() : folded, show, query)
-        .filter(({ agent }) => !field || !!sleep(agent) === cave)
+  treeRows.clear()
+  clearTimeout(wakeTimer)
+  const visible = visibleRows(fleet, { view, show, folded, query, cave }, Date.now())
+  rows = visible.rows
+  if (Number.isFinite(visible.deadline))
+    wakeTimer = setTimeout(
+      () => render(),
+      Math.min(2147483647, Math.max(1, visible.deadline - Date.now()))
+    )
   $('#title').textContent = history
     ? 'Runs'
     : field
@@ -372,23 +444,11 @@ function render() {
   $('#prev').disabled = !page
   $('#next').disabled = !pages[page + 1]
   search.placeholder = history ? 'Find a run or agent' : 'Find an agent'
-  const selected =
-    rows.find((r) => (history ? r.run.uid === runId : r.agent.uid === uid)) || rows[0]
+  const selected = selection(rows, view, saved ? saved.uid : uid, saved ? saved.runId : runId)
   const frag = document.createDocumentFragment()
   let box = frag
-  if (field) {
-    let deadline = Infinity
-    for (const a of fleet.agents.values()) {
-      if (a.created && !busy(a) && !sleep(a))
-        deadline = Math.min(deadline, (Math.max(a.created, a.last_run || 0) + 1800) * 1000)
-    }
-    if (Number.isFinite(deadline))
-      wakeTimer = setTimeout(
-        () => render(),
-        Math.min(2147483647, Math.max(1, deadline - Date.now()))
-      )
-  }
-  const wallOffset = rowsBox.querySelector('.wall')?.scrollLeft || 0
+  if (!saved) position()
+  const wallOffset = saved ? saved.wallLeft : wallLeft
   wallObserver.disconnect()
   rowsBox.className = field ? (cave ? 'field cave' : 'field') : ''
   if (field) {
@@ -443,11 +503,11 @@ function render() {
   for (const row of rows) {
     if (view === 'tree') treeRows.set(row.agent.uid, row)
     const { agent: a, depth, children, run } = row
-    const phase = run?.phase || phaseOf(a)
+    const phase = run?.phase || fleet.phase(a, Date.now())
     const choose = button('', () => select(row), 'choose')
     choose.append(portrait(a))
     if (field) {
-      choose.className = busy(a) ? 'green' : ''
+      choose.className = fleet.busy(a) ? 'green' : ''
       choose.append(el('span', a.name), badge(phase))
       row.node = choose
     } else {
@@ -498,7 +558,20 @@ function render() {
     uid = selected.agent.uid
     runId = selected.run?.uid
     details(selected)
-  } else main.classList.remove('inspecting')
+  } else {
+    uid = runId = undefined
+    main.classList.remove('inspecting')
+  }
+  if (saved) {
+    restoring = undefined
+    const state = resume(saved, selected)
+    rowsBox.scrollTop = listTop = saved.top
+    wallLeft = wallOffset
+    main.classList.toggle('inspecting', !!state.inspect && mobile.matches)
+    detail.scrollTop = state.detailTop || 0
+    if (state.mailbox) chat(selected.agent)
+  }
+  scheduleSave()
 }
 function details({ agent: a, run }) {
   const hero = el('div', '', 'hero'),
@@ -508,7 +581,7 @@ function details({ agent: a, run }) {
   const body = el('div', '', 'details'),
     title = el('div', '', 'line')
   const runs = fleet.owned(a.uid, 'run').sort((x, y) => y.started.localeCompare(x.started))
-  title.append(el('h2', a.name), badge(run?.phase || phaseOf(a)))
+  title.append(el('h2', a.name), badge(run?.phase || fleet.phase(a, Date.now())))
   body.append(title, el('small', a.uid.slice(0, 8) + ' · ' + (a.runtime || 'On demand')))
   const actions = el('div', '', 'actions')
   actions.append(
@@ -620,7 +693,10 @@ function manage(a, retire = false) {
   )
 }
 function chat(a, tower = false) {
-  if (a && !hidden(a)) openChat({ a, tower, fleet, api, prompt })
+  if (a && !hidden(a)) {
+    openChat({ a, tower, fleet, api, prompt })
+    scheduleSave()
+  }
 }
 $('#profile').onclick = () => {
   prompt(
@@ -664,8 +740,17 @@ $('#cave').onclick = () => {
 }
 $('#prev').onclick = () => historyPage(page - 1)
 $('#next').onclick = () => historyPage(page + 1)
-$('#back').onclick = () => main.classList.remove('inspecting')
-search.oninput = render
+$('#back').onclick = () => {
+  main.classList.remove('inspecting')
+  rowsBox.scrollTop = listTop
+  const wall = rowsBox.querySelector('.wall')
+  if (wall) wall.scrollLeft = wallLeft
+  scheduleSave()
+}
+search.oninput = () => {
+  restoring = undefined
+  render()
+}
 document
   .querySelectorAll('[data-view]')
   .forEach((b) => (b.onclick = () => switchView(b.dataset.view)))
@@ -723,7 +808,13 @@ window.addEventListener('hashchange', () => {
   if (location.hash.startsWith('#cli=')) location.reload()
 })
 try {
-  const info = await (await fetch('/api/session')).json()
+  const [info] = await Promise.all([
+    fetch('/api/session').then((response) => response.json()),
+    fetch('/navigation.wasm')
+      .then((response) => response.arrayBuffer())
+      .then(loadNavigation)
+      .catch(() => console.warn('Grove navigation module unavailable. Using basic selection.')),
+  ])
   if (info.demo) demo = await import('./demo.js')
   passkeys = !!info.passkeys && !!window.PublicKeyCredential
   const cli = cliRequest()
