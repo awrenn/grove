@@ -110,6 +110,7 @@ impl Inventory {
             {
                 let c = self.catalog.lock().unwrap();
                 if c.agents_ready
+                    && c.profiles_ready
                     && c.schedules_ready
                     && (!crate::demand::separated() || c.demand_ready)
                 {
@@ -203,6 +204,7 @@ pub async fn controller(app: App) {
             }).await
         }, if crate::demand::separated() => (),
         _ = trust::worker(&app) => (),
+        _ = reflect(Api::<AgentProfile>::default_namespaced(app.client.clone()), |event|inventory.edit(|c|c.profiles_event(event))) => (),
         _ = reflect_agents(app.agents.clone(), &inventory) => (),
         _ = reflect(app.schedules.clone(), |e|inventory.schedules(e)) => (),
         _ = reflect(app.runs.clone(), |e|inventory.runs(e)) => (),
@@ -376,6 +378,7 @@ mod tests {
         inventory.runs(Event::Restarted(vec![]));
         assert!(inventory.ready().now_or_never().is_none());
         inventory.schedules(Event::Restarted(vec![]));
+        inventory.edit(|c| c.profiles_ready = true);
         inventory.ready().await;
     }
 
@@ -386,6 +389,7 @@ mod tests {
         let mut agent = app.agents.get("shepherd").await.unwrap();
         inventory.agents(Event::Restarted(vec![agent.clone()]));
         inventory.schedules(Event::Restarted(vec![]));
+        inventory.edit(|c| c.profiles_ready = true);
         inventory.runs(Event::Restarted(vec![]));
 
         let check = async {

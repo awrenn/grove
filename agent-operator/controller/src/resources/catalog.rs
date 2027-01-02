@@ -30,7 +30,9 @@ pub(super) fn init() -> Result<()> {
 
 pub(super) fn current() -> &'static Catalog {
     #[cfg(test)]
-    return CATALOG.get_or_init(||Catalog::read(r#"{"capabilities":{"project.edit":{},"project.review":{}},"profiles":{"editor":["project.edit"],"reviewer":["project.review"]}}"#).unwrap());
+    return CATALOG.get_or_init(||Catalog::read(r#"{"capabilities":{"project.edit":{},"project.review":{}},"profiles":{"editor":["project.edit"],"reviewer":["project.review"],
+        "test-send":["message.send"],"test-clock":["agents.scheduleSelf"],
+        "test-coordinator":["delegate:3","agents.schedule","agents.manage"]}}"#).unwrap());
     #[cfg(not(test))]
     CATALOG.get().expect("catalog initialized at startup")
 }
@@ -51,15 +53,15 @@ impl Catalog {
             );
         }
         for (name, caps) in &this.profiles {
-            ensure!(
-                valid(name) && profiles::resolve(&[name], &[], &[]).is_err(),
-                "invalid or reserved profile {name}"
-            );
+            ensure!(valid(name), "invalid profile {name}");
             for cap in caps {
                 this.parse(cap)?;
             }
         }
         Ok(this)
+    }
+    pub(super) fn known(&self, name: &str) -> bool {
+        self.profiles.contains_key(name)
     }
     fn parse(&self, s: &str) -> Result<Cap> {
         if let Some((id, (_, r))) = self
@@ -87,7 +89,6 @@ impl Catalog {
         literal: &[String],
         revoked: &[String],
     ) -> Result<Vec<Cap>> {
-        let mut core = Vec::new();
         let mut additional = Vec::new();
         for name in names {
             if let Some(caps) = self.profiles.get(name) {
@@ -95,7 +96,7 @@ impl Catalog {
                     additional.push(self.parse(cap)?);
                 }
             } else {
-                core.push(name.as_str());
+                bail!("unknown profile {name}");
             }
         }
         for cap in literal {
@@ -105,7 +106,7 @@ impl Catalog {
             .iter()
             .map(|c| self.parse(c))
             .collect::<Result<Vec<_>>>()?;
-        profiles::resolve(&core, &additional, &revoked).map_err(|e| anyhow!(e))
+        profiles::resolve(&additional, &revoked).map_err(|e| anyhow!(e))
     }
 }
 
@@ -118,8 +119,8 @@ mod tests {
             r#"{"capabilities":{"project.read":{"delegable":true},"project.write":{"requiresEnrollment":true}},"profiles":{"editor":["project.read","project.write","message.send"]}}"#,
         )?;
         let p = c.resolve(
-            &["editor".into(), "orchestration".into()],
-            &["project.read".into()],
+            &["editor".into()],
+            &["project.read".into(), "delegate:3".into()],
             &[],
         )?;
         let read = c.parse("project.read")?;
@@ -132,9 +133,12 @@ mod tests {
             .resolve(&["editor".into()], &[], &["project.read".into()])?
             .contains(&read));
         assert!(c.resolve(&[], &["unknown".into()], &[]).is_err());
+        assert!(Catalog::default()
+            .resolve(&["messaging".into()], &[], &[])
+            .is_err());
         for bad in [
             r#"{"capabilities":{"message.send":{}}}"#,
-            r#"{"profiles":{"orchestration":[]}}"#,
+            r#"{"profiles":{"invalid name":[]}}"#,
             r#"{"profiles":{"test":["unknown"]}}"#,
             r#"{"capabilities":{"delegate:3":{}}}"#,
         ] {

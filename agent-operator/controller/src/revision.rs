@@ -36,6 +36,10 @@ pub struct Launch {
     pub resources: Option<crate::sizing::Allocation>,
     pub runtime_class: Option<String>,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<Hint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallow: Vec<String>,
     services: Vec<String>,
     pub catalog: services::Catalog,
     pub inference: Inference,
@@ -72,14 +76,9 @@ pub fn crd() -> CustomResourceDefinition {
 
 impl Launch {
     pub fn resolve(a: &Agent) -> Result<Self> {
-        a.caps()?;
-        let capabilities = a
-            .spec
-            .definition
-            .caps(&[])?
-            .into_iter()
-            .map(label)
-            .collect();
+        let effective = a.spec.definition.effective()?;
+        let granted = a.checked_grants(effective.grants.clone())?;
+        let capabilities = effective.grants.into_iter().map(label).collect();
         let catalog = services::resolved(a)?;
         #[cfg(not(test))]
         runtime::transport_ports(a)?;
@@ -107,7 +106,7 @@ impl Launch {
         }
         let inference = Inference::deployment()?.resolve(a.spec.runtime.as_ref());
         inference.configure_network(&mut settings)?;
-        runtime::tools(a, &settings)?;
+        runtime::selected_tools(&granted, &settings)?;
         ensure!(
             settings["image"].as_str().is_some_and(|s| !s.is_empty())
                 && settings["entrypoint"]
@@ -117,6 +116,8 @@ impl Launch {
         );
         Ok(Self {
             definition: a.spec.definition.clone(),
+            hints: effective.hints,
+            disallow: effective.disallow,
             runtime: a.spec.runtime.clone(),
             secure: a.spec.secure,
             resources: Some(a.allocation()?).filter(|r| *r != Default::default()),
@@ -750,6 +751,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn profile_changes_are_pinned_and_conflicts_prevent_wake() -> Result<()> {
+        use kube::runtime::watcher::Event;
+        let (app, _, _) = fixture().await;
+        let profile = |text: &str| {
+            AgentProfile::new(
+                "revision-test",
+                serde_json::from_value(json!({
+                    "profiles":["test-send"],"hints":[{"title":"Filesystem","text":text}]
+                }))
+                .unwrap(),
+            )
+        };
+        profile::apply(Event::Applied(profile("First")));
+        let mut a = app
+            .create_agent(
+                "consumer",
+                Definition {
+                    instructions: "work".into(),
+                    profiles: vec!["revision-test".into()],
+                    ..Default::default()
+                },
+                &app.root,
+                &app.root,
+            )
+            .await?;
+        let initial = app.submit("initial", job(&a), &a).await?;
+        let mut pinned = a.clone();
+        let rev = for_run(app.db.lock().await.connection(), &initial.uid().unwrap())?.unwrap();
+        profile::apply(Event::Applied(profile("Second")));
+        rev.apply(&mut pinned)?;
+        assert_eq!(
+            runtime::launch_data(&pinned, &initial, None, &Default::default())["hints"][0]["text"],
+            "First"
+        );
+        let updated = Launch::resolve(&a)?;
+        assert_eq!(updated.hints[0].text, "Second");
+        assert_ne!(rev.spec.digest, updated.digest()?);
+        a.spec
+            .definition
+            .disallow
+            .capabilities
+            .push("message.send".into());
+        let a = app
+            .agents
+            .replace("consumer", &PostParams::default(), &a)
+            .await?;
+        assert!(app.reconcile_agent(&a, &[], &[], &[]).await?.is_none());
+        let status = app.agents.get("consumer").await?.status.unwrap();
+        assert_eq!(status.phase, "Invalid");
+        assert_eq!(status.latest_revision, Some(reference(&initial)));
+        profile::apply(Event::Deleted(profile("Second")));
+        assert!(Launch::resolve(&a).is_err());
+        assert!(pinned
+            .caps()?
+            .contains(&agent_operator::authority::Cap::MessageSend));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn invalid_wake_keeps_mail_and_never_falls_back() -> Result<()> {
         let (app, _, _) = fixture().await;
         let mut a = app
@@ -793,7 +853,11 @@ mod tests {
                 "reviewer",
                 Definition {
                     instructions: "observe".into(),
-                    profiles: vec!["messaging".into()],
+                    hints: vec![Hint {
+                        title: "Tools".into(),
+                        text: "Pinned".into(),
+                    }],
+                    profiles: vec!["test-send".into()],
                     ..Default::default()
                 },
                 &app.root,
@@ -817,6 +881,7 @@ mod tests {
         let token = login(&mut *app.db.lock().await, &a, &uid);
         let mut edited = a.clone();
         edited.spec.definition.instructions = "different".into();
+        edited.spec.definition.hints[0].text = "Updated".into();
         edited.spec.runtime.as_mut().unwrap().model = Some("next".into());
         edited.spec.services = vec!["viewer".into()];
         let edited = app
@@ -841,6 +906,7 @@ mod tests {
         assert!(!pinned.selected()?.contains_key("viewer"));
         let launch = runtime::launch_data(&pinned, &run, None, &pinned.inference()?);
         assert_eq!(launch["instructions"], "observe");
+        assert_eq!(launch["hints"], json!([{"title":"Tools","text":"Pinned"}]));
         assert_eq!(launch["model"], "original");
         crate::api::dispatch(&app, &token, json!({"action":"get_self"})).await?;
         live.spec.revoked.push("message.send".into());

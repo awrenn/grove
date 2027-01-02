@@ -357,6 +357,7 @@ mod tests {
         app.runs = Api::default_namespaced(client);
         let inventory = &app.inventory;
         inventory.agents(Event::Restarted(vec![]));
+        inventory.edit(|c| c.profiles_ready = true);
         inventory.runs(Event::Applied(first.clone()));
         let check = async {
             let (name, release_a) = requests.recv().await.unwrap();

@@ -26,10 +26,43 @@ spec:
                 type: string
               definition:
                 properties:
+                  allow:
+                    properties:
+                      capabilities:
+                        items:
+                          type: string
+                        maxItems: 128
+                        type: array
+                    type: object
                   capabilities:
                     default: []
                     items:
                       type: string
+                    type: array
+                  disallow:
+                    properties:
+                      capabilities:
+                        items:
+                          type: string
+                        maxItems: 128
+                        type: array
+                    type: object
+                  hints:
+                    items:
+                      properties:
+                        text:
+                          maxLength: 8192
+                          minLength: 1
+                          type: string
+                        title:
+                          maxLength: 160
+                          minLength: 1
+                          type: string
+                      required:
+                      - text
+                      - title
+                      type: object
+                    maxItems: 64
                     type: array
                   instructions:
                     type: string
@@ -314,6 +347,79 @@ spec:
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
+  name: agentprofiles.agents.grove
+spec:
+  group: agents.grove
+  names:
+    categories: []
+    kind: AgentProfile
+    plural: agentprofiles
+    shortNames: []
+    singular: agentprofile
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns: []
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AgentProfileSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              allow:
+                default: {}
+                properties:
+                  capabilities:
+                    items:
+                      type: string
+                    maxItems: 128
+                    type: array
+                type: object
+              disallow:
+                default: {}
+                properties:
+                  capabilities:
+                    items:
+                      type: string
+                    maxItems: 128
+                    type: array
+                type: object
+              hints:
+                default: []
+                items:
+                  properties:
+                    text:
+                      maxLength: 8192
+                      minLength: 1
+                      type: string
+                    title:
+                      maxLength: 160
+                      minLength: 1
+                      type: string
+                  required:
+                  - text
+                  - title
+                  type: object
+                maxItems: 64
+                type: array
+              profiles:
+                default: []
+                items:
+                  type: string
+                maxItems: 32
+                type: array
+            type: object
+        required:
+        - spec
+        title: AgentProfile
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
   name: agenttrusts.agents.grove
 spec:
   group: agents.grove
@@ -475,10 +581,43 @@ spec:
                   inline:
                     nullable: true
                     properties:
+                      allow:
+                        properties:
+                          capabilities:
+                            items:
+                              type: string
+                            maxItems: 128
+                            type: array
+                        type: object
                       capabilities:
                         default: []
                         items:
                           type: string
+                        type: array
+                      disallow:
+                        properties:
+                          capabilities:
+                            items:
+                              type: string
+                            maxItems: 128
+                            type: array
+                        type: object
+                      hints:
+                        items:
+                          properties:
+                            text:
+                              maxLength: 8192
+                              minLength: 1
+                              type: string
+                            title:
+                              maxLength: 160
+                              minLength: 1
+                              type: string
+                          required:
+                          - text
+                          - title
+                          type: object
+                        maxItems: 64
                         type: array
                       instructions:
                         type: string
@@ -716,10 +855,43 @@ spec:
                   inline:
                     nullable: true
                     properties:
+                      allow:
+                        properties:
+                          capabilities:
+                            items:
+                              type: string
+                            maxItems: 128
+                            type: array
+                        type: object
                       capabilities:
                         default: []
                         items:
                           type: string
+                        type: array
+                      disallow:
+                        properties:
+                          capabilities:
+                            items:
+                              type: string
+                            maxItems: 128
+                            type: array
+                        type: object
+                      hints:
+                        items:
+                          properties:
+                            text:
+                              maxLength: 8192
+                              minLength: 1
+                              type: string
+                            title:
+                              maxLength: 160
+                              minLength: 1
+                              type: string
+                          required:
+                          - text
+                          - title
+                          type: object
+                        maxItems: 64
                         type: array
                       instructions:
                         type: string

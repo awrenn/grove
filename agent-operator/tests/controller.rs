@@ -53,8 +53,12 @@ fn fixture() -> Store {
 #[test]
 fn union_revocation_and_attenuation() {
     let p = resolve(
-        &["messaging", "messaging", "orchestration"],
         &[
+            MessageSend,
+            MessageSend,
+            Delegate(3),
+            ScheduleAgents,
+            ManageAgents,
             Extension(0, true),
             Extension(0, true),
             Extension(1, true),
@@ -91,7 +95,7 @@ fn union_revocation_and_attenuation() {
     ] {
         assert!(!can_delegate(&[Delegate(3), privileged], &[privileged]));
     }
-    assert!(resolve(&["typo"], &[], &[]).is_err());
+    assert!(resolve(&[Delegate(0)], &[]).is_err());
 }
 
 #[test]

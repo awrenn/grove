@@ -93,6 +93,8 @@ pub(super) struct Catalog {
     pub schedules: HashMap<String, AgentSchedule>,
     pub pending: Work,
     workloads: Links,
+    profile_users: Links,
+    pub profiles_ready: bool,
     children: Links,
     temporary: Links,
     // Owner links for successful creates awaiting their first watch event.
@@ -197,7 +199,18 @@ impl Catalog {
     pub fn workload(&self, name: &str) -> impl Iterator<Item = &String> {
         self.workloads.ids(name)
     }
+    pub(super) fn profiles_event(&mut self, event: Event<AgentProfile>) {
+        for name in crate::resources::profile::apply(event) {
+            self.pending
+                .agents
+                .extend(self.profile_users.ids(&name).cloned());
+        }
+        self.profiles_ready = true;
+    }
     fn link_agent(&mut self, a: &Agent, insert: bool) {
+        for name in &a.spec.definition.profiles {
+            self.profile_users.edit(Some(name), &a.id(), insert);
+        }
         let id = a.id();
         self.workloads.edit(Some(&a.workload()), &id, insert);
         self.children.edit(a.spec.owner.as_deref(), &id, insert);
@@ -443,6 +456,33 @@ mod tests {
         a.metadata.uid = Some(id.to_string());
         a.metadata.name = Some(id.to_string());
         a
+    }
+    #[test]
+    fn profile_updates_only_enqueue_dependents() {
+        let mut c = fleet(1000);
+        let mut a = agent("a1");
+        a.spec.definition.profiles = vec!["dev-test".into()];
+        c.agents_event(Event::Applied(a));
+        c.take();
+        let p = AgentProfile::new(
+            "dev-test",
+            crate::resources::profile::AgentProfileSpec {
+                profiles: vec!["git-test".into()],
+                ..Default::default()
+            },
+        );
+        c.profiles_event(Event::Applied(p.clone()));
+        c.take();
+        let git = AgentProfile::new("git-test", Default::default());
+        c.profiles_event(Event::Applied(git.clone()));
+        let work = c.take();
+        assert!(!work.full);
+        assert_eq!(work.agents, HashSet::from(["a1".into()]));
+        c.agents_event(Event::Applied(agent("a1")));
+        c.take();
+        c.profiles_event(Event::Deleted(git));
+        c.profiles_event(Event::Deleted(p));
+        assert!(c.take().agents.is_empty());
     }
     fn schedule(id: &str, uid: &str) -> AgentSchedule {
         let mut s = AgentSchedule::new(

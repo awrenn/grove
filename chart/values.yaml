@@ -15,6 +15,8 @@ operator:
   # Custom capabilities default to nondelegable. Profiles contain literal grants.
   capabilities: {}
   profiles: {}
+  # Namespaced, composable AgentProfile resources managed by this release.
+  agentProfiles: {}
   image: ""
   imagePullSecrets: []
   extraEnv: []

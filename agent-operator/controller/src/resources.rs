@@ -69,6 +69,13 @@ pub fn home(uid: &str) -> String {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
+    #[serde(default, skip_serializing_if = "Rules::empty")]
+    pub allow: Rules,
+    #[serde(default, skip_serializing_if = "Rules::empty")]
+    pub disallow: Rules,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64))]
+    pub hints: Vec<Hint>,
     pub instructions: String,
     #[serde(default)]
     pub profiles: Vec<String>,
@@ -332,6 +339,8 @@ pub fn agent_crd(
 }
 
 mod catalog;
+pub(crate) mod profile;
+pub use profile::{AgentProfile, Hint, Rules};
 fn builtin(s: &str) -> Result<Cap> {
     Ok(match s {
         "memory.readDescendants" => MemoryReadDescendants,
@@ -377,11 +386,10 @@ pub(crate) fn resolve_capabilities(names: &[String]) -> Result<Vec<Cap>> {
 
 impl Definition {
     pub fn caps(&self, revoked: &[String]) -> Result<Vec<Cap>> {
-        ensure!(
-            !self.instructions.trim().is_empty() && self.instructions.len() <= 32768,
-            "invalid instructions"
-        );
-        catalog::current().resolve(&self.profiles, &self.capabilities, revoked)
+        let mut caps = self.effective()?.grants;
+        let revoked = resolve_capabilities(revoked)?;
+        caps.retain(|cap| !revoked.contains(cap));
+        Ok(caps)
     }
 }
 impl Agent {
@@ -392,7 +400,11 @@ impl Agent {
         if let Some(launch) = &self.spec.pinned {
             return catalog::current().resolve(&[], &launch.capabilities, &self.spec.revoked);
         }
-        let caps = self.spec.definition.caps(&self.spec.revoked)?;
+        self.checked_grants(self.spec.definition.effective()?.grants)
+    }
+    pub(crate) fn checked_grants(&self, mut caps: Vec<Cap>) -> Result<Vec<Cap>> {
+        let revoked = resolve_capabilities(&self.spec.revoked)?;
+        caps.retain(|cap| !revoked.contains(cap));
         if let Some(binding) = self.binding() {
             let expected =
                 catalog::current().resolve(std::slice::from_ref(&binding.profile), &[], &[])?;

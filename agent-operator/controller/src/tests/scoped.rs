@@ -71,7 +71,7 @@ async fn scoped_request_counts_and_admin_pages() -> Result<()> {
         .create_agent(
             "owner",
             Definition {
-                profiles: vec!["self-scheduling".into()],
+                profiles: vec!["test-clock".into()],
                 instructions: "check".into(),
                 ..Default::default()
             },
@@ -165,7 +165,7 @@ async fn replaced_schedule_and_changed_owner_cannot_be_mutated() -> Result<()> {
         .create_agent(
             "owner",
             Definition {
-                profiles: vec!["self-scheduling".into()],
+                profiles: vec!["test-clock".into()],
                 instructions: "check".into(),
                 ..Default::default()
             },
@@ -336,7 +336,7 @@ async fn manager_lists_only_live_owned_agents_without_scanning_neighbors() -> Re
         .create_agent(
             "manager",
             Definition {
-                profiles: vec!["orchestration".into()],
+                profiles: vec!["test-coordinator".into()],
                 instructions: "manage".into(),
                 ..Default::default()
             },

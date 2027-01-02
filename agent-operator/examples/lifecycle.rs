@@ -17,8 +17,13 @@ fn main() -> Result<(), Error> {
         run: "delegated-1",
     };
     let caps = resolve(
-        &["orchestration", "messaging"],
-        &[Cap::Extension(0, true)],
+        &[
+            Cap::Delegate(3),
+            Cap::MessageSend,
+            Cap::ScheduleAgents,
+            Cap::ManageAgents,
+            Cap::Extension(0, true),
+        ],
         &[],
     )
     .unwrap();

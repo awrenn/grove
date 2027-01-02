@@ -1,0 +1,12 @@
+{{- range $name, $spec := .Values.operator.agentProfiles }}
+{{- if hasKey $.Values.operator.profiles $name }}
+{{- fail (printf "Reserved agent profile name %s" $name) }}
+{{- end }}
+---
+apiVersion: agents.grove/v1alpha1
+kind: AgentProfile
+metadata:
+  name: {{ $name | quote }}
+spec:
+{{ toYaml $spec | indent 2 }}
+{{- end }}

@@ -653,6 +653,7 @@ fn schemas_match_checked_in_resources() {
     let stream = include_str!("../../deploy/crds.yaml");
     let generated = [
         crate::resources::agent_crd(),
+        AgentProfile::crd(),
         AgentTrust::crd(),
         revision::crd(),
         AgentRun::crd(),
@@ -1546,7 +1547,7 @@ async fn self_schedule_is_bound_to_the_authenticated_agent() -> Result<()> {
             .create_agent(
                 name,
                 Definition {
-                    profiles: vec!["self-scheduling".into()],
+                    profiles: vec!["test-clock".into()],
                     instructions: "project".into(),
                     ..Default::default()
                 },
@@ -1911,7 +1912,7 @@ async fn schedules_share_an_agent_but_not_instructions_or_evidence() -> Result<(
         .create_agent(
             "daily-report",
             Definition {
-                profiles: vec!["messaging".into()],
+                profiles: vec!["test-send".into()],
                 instructions: "Keep data private.".into(),
                 ..Default::default()
             },

@@ -217,7 +217,7 @@ A schedule evaluates the current minute only. Missed ticks are skipped. Duplicat
 
 ## Authority and storage
 
-The [compiled profiles](src/profiles.rs) include isolated, messaging, self-scheduling and orchestration. Resolve by union with literal capabilities and subtract exact revocations. The orchestration profile grants delegate:3, agents.manage and agents.schedule. A delegated invocation must fit the parent's transferable grants. A lower-privilege task gets a separate identity. The API caps concurrent child runs at three per parent run. This limit does not bound the total number of durable agents or schedules.
+The deployment supplies [agent profiles](../docs/agent-profiles.md). Grove combines their grants with literal capabilities and subtracts exact revocations. A delegated invocation must fit the parent's transferable grants. A lower-privilege task gets a separate identity. The API caps concurrent child runs at three per parent run. This limit does not bound the total number of durable agents or schedules.
 
 | Literal | Effect | Transferable |
 |---|---|---|
@@ -231,7 +231,7 @@ The [compiled profiles](src/profiles.rs) include isolated, messaging, self-sched
 | agents.scheduleSelf | Create and manage recurring invocations of the same agent | No |
 | agents.schedule / agents.scheduleAll | Create and manage owned schedules / administer schedules | No |
 
-The `self-scheduling` profile exposes `schedule_self(cron, timezone, task)` plus schedule listing, modification, and deletion. The caller's authenticated agent UID supplies the owner, creator, and target. The self-scheduling grant only covers schedules where all three match. Removing the grant suppresses future ticks. Restoring it makes unsuspended schedules eligible again. Scheduled runs share the agent's home and current permissions. The task should contain all necessary context because each tick starts a new invocation.
+The `agents.scheduleSelf` capability exposes `schedule_self(cron, timezone, task)` plus schedule listing, modification, and deletion. The caller's authenticated agent UID supplies the owner, creator, and target. The self-scheduling grant only covers schedules where all three match. Removing the grant suppresses future ticks. Restoring it makes unsuspended schedules eligible again. Scheduled runs share the agent's home and current permissions. The task should contain all necessary context because each tick starts a new invocation.
 
 Each tools sandbox authenticates to POST /v1/call through its run-specific OpenShell provider. An opaque bearer token resolves to the agent and run UIDs through its digest. The controller renews its five-minute lease while the worker is active. Tool discovery reflects granted actions and the server independently checks authority. The agent sandbox receives no provider. Only Shepherd can moderate advertisements, revoke or restore capabilities, list all active runs and cancel individual runs. No agent can modify itself.
 

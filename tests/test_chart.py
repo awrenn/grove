@@ -348,7 +348,7 @@ class Chart(unittest.TestCase):
         self.assertEqual(
             {name for kind, name in manifests if kind == "CustomResourceDefinition"},
             {plural + ".agents.grove" for plural in (
-                "agents", "agentruns", "agentrevisions", "agenttrusts", "agentschedules", "groverolebindings", "grovegroups", "wakedemands", "grovehomes", "grovebackups", "groveagentbackups"
+                "agents", "agentprofiles", "agentruns", "agentrevisions", "agenttrusts", "agentschedules", "groverolebindings", "grovegroups", "wakedemands", "grovehomes", "grovebackups", "groveagentbackups"
             )},
         )
         rules = manifests["Role", "agent-operator"]["rules"]
@@ -546,6 +546,22 @@ class Chart(unittest.TestCase):
                                timeout=4, check=True)
             self.assertEqual((root / "accounts").read_text().splitlines(),
                              ["admin grove-admin", "writer memory-archivist"])
+
+    def test_bootstrap_is_independent_of_deployment_profiles(self):
+        args = ["-f", "chart/example.yaml", "--set-json",
+                'operator.agentProfiles={"messaging":{"allow":{"capabilities":[]}}}']
+        result = render(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        objects = {(x["kind"], x["metadata"]["name"]): x
+                   for x in yaml.safe_load_all(result.stdout) if x}
+        self.assertIn(("AgentProfile", "messaging"), objects)
+        root = objects["Agent", "shepherd"]["spec"]["definition"]
+        self.assertEqual(root["profiles"], [])
+        self.assertTrue({"message.send", "delegate:3", "agents.schedule", "agents.manage"}
+                        .issubset(root["capabilities"]))
+        conflict = render(*args, "--set-json", 'operator.profiles={"messaging":[]}')
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("Reserved agent profile name messaging", conflict.stderr)
 
     def test_custom_grants_are_operator_configuration(self):
         catalog = {

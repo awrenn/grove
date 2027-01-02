@@ -136,11 +136,17 @@ pub async fn init() -> Result<()> {
     Ok(())
 }
 pub(crate) fn tools(a: &Agent, cfg: &Value) -> Result<String> {
+    selected_tools(&a.caps()?, cfg)
+}
+pub(crate) fn selected_tools(
+    grants: &[agent_operator::authority::Cap],
+    cfg: &Value,
+) -> Result<String> {
     let bindings = cfg["toolBindings"]
         .as_object()
         .context("missing tool bindings")?;
     let mut selected = vec!["agents"];
-    for c in a.caps()? {
+    for &c in grants {
         if let Some(tool) = bindings.get(&label(c)) {
             let name = tool.as_str().context("invalid tool binding")?;
             ensure!(
@@ -554,6 +560,7 @@ pub(crate) fn launch_data(
     let inference = inference.launch();
     let inv = &run.spec.invocation;
     json!({
+        "hints":a.spec.pinned.as_ref().map(|p|p.hints.as_slice()).unwrap_or_default(),
         "companions":a.companion_names(),
         "agent":a.id(),"run":run.uid(),"persistent":run.spec.persistent,
         "instructions":inv.instructions.as_ref().unwrap_or(&a.spec.definition.instructions),

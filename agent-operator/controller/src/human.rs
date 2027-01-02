@@ -624,8 +624,9 @@ mod tests {
                 "guide",
                 Definition {
                     instructions: "advise".into(),
-                    profiles: vec!["messaging".into()],
+                    profiles: vec!["test-send".into()],
                     capabilities: vec!["delegate:1".into()],
+                    ..Default::default()
                 },
                 &app.root,
                 &app.root,

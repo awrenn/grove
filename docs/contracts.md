@@ -174,7 +174,7 @@ While the run is live, Grove creates a ClusterIP Service and ingress NetworkPoli
 
 Supply tools.image, tools.command and tools.binary. The standard Rust server listens on loopback port 8787 in its own sandbox. It checks operator permissions and invocation selection for both discovery and calls. Its operator credential is separate from the runtime credential. The writable memory mount and private /history Git directory belong to tools. An unfinished commit blocks archival retirement.
 
-The operator recognizes core capabilities and profiles without configuration. Add deployment-specific grants through Helm values. For example, the following catalog allows a reviewer to read a project and send a message.
+The operator recognizes core capabilities without configuration. Deployments supply all named profiles. Add deployment-specific grants through Helm values. For example, the following catalog allows a reviewer to read a project and send a message.
 
 ```yaml
 operator:
@@ -187,7 +187,7 @@ operator:
     editor: [project.read, project.edit]
 ```
 
-Capabilities default to nondelegable. Only a caller with delegation authority can pass a delegable capability it holds. Set `requiresEnrollment` for grants that require an operator-managed Agent binding. Custom profiles contain literal grants. The operator rejects unknown grants, shadowed built-ins and nested profile references. An Agent can combine profiles and literal grants. Revocations take precedence.
+Capabilities default to nondelegable. Only a caller with delegation authority can pass a delegable capability it holds. Set `requiresEnrollment` for grants that require an operator-managed Agent binding. The operator.profiles map contains literal grants. Use [AgentProfile resources](agent-profiles.md) for nested profiles, prohibitions and environment hints. An Agent can combine profiles and literal grants. Revocations take precedence.
 
 The catalog controls authorization. To expose a tool, bind its extension to the corresponding capability and configure its providers separately. Review persistent workloads and existing grants before changing profile definitions.
 

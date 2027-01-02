@@ -73,14 +73,51 @@ fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 fn requested_definition(input: &Value, caps: &[Cap]) -> Result<Definition> {
-    let definition: Definition = serde_json::from_value(input.clone()).context(Invalid::Input(
-        "Supply a definition with instructions and arrays of profile or capability names.",
-    ))?;
-    let requested = definition.caps(&[]).context(Invalid::Input(
+    let mut definition: Definition =
+        serde_json::from_value(input.clone()).context(Invalid::Input(
+            "Supply a definition with instructions and arrays of profile or capability names.",
+        ))?;
+    let effective = definition.effective().context(Invalid::Input(
         "Check profile and capability names and provide nonempty instructions of at most 32768 bytes.",
     ))?;
-    ensure!(can_delegate(caps, &requested), "cannot delegate");
+    ensure!(can_delegate(caps, &effective.grants), "cannot delegate");
+    // An agent can delegate only the grants checked now. A mutable profile
+    // reference must never give its child new authority after a later edit.
+    if definition.has_dynamic_profile() {
+        definition.profiles.clear();
+        definition.allow = Default::default();
+        definition.capabilities = effective
+            .grants
+            .into_iter()
+            .map(crate::resources::label)
+            .collect();
+        definition.disallow.capabilities = effective.disallow;
+        definition.hints = effective.hints;
+    }
     Ok(definition)
+}
+#[test]
+fn profile_delegation_cannot_gain_new_grants() {
+    use crate::resources::{profile, AgentProfile};
+    use kube::runtime::watcher::Event;
+    let make = |name: &str| {
+        AgentProfile::new(
+            "child-test",
+            serde_json::from_value(json!({
+                "allow":{"capabilities":[name]},"hints":[{"title":"Usage","text":"Help"}]
+            }))
+            .unwrap(),
+        )
+    };
+    profile::apply(Event::Applied(make("message.send")));
+    let request = json!({"instructions":"assist","profiles":["child-test"]});
+    let caps = [Cap::Delegate(1), Cap::MessageSend];
+    let child = requested_definition(&request, &caps).unwrap();
+    profile::apply(Event::Applied(make("agents.manageAll")));
+    assert!(requested_definition(&request, &caps).is_err());
+    assert_eq!(child.caps(&[]).unwrap(), vec![Cap::MessageSend]);
+    assert_eq!(child.hints[0].title, "Usage");
+    profile::apply(Event::Deleted(make("agents.manageAll")));
 }
 struct LiveAgent {
     agent: Agent,
@@ -255,6 +292,11 @@ async fn list_schedules(app: &App, owner: &str, caps: &[Cap]) -> Result<Vec<Valu
 }
 
 pub(crate) async fn dispatch(app: &App, token: &str, b: Value) -> Result<Value> {
+    // Keep the large action state machine off the caller’s async stack.
+    Box::pin(dispatch_action(app, token, b)).await
+}
+
+async fn dispatch_action(app: &App, token: &str, b: Value) -> Result<Value> {
     let op = b["action"]
         .as_str()
         .ok_or_else(|| anyhow!("missing action"))?;
