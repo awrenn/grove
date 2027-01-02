@@ -14,6 +14,13 @@ pub const CHILD_OPERATOR: &str = "agents.grove/child-operator";
 pub const FORCE_SUSPEND: &str = "agents.grove/force-suspend";
 pub const FINAL: &str = "agents.grove/retain";
 pub const ROOT: &str = "shepherd";
+// OpenShell --from also accepts local archives. Only expose image references.
+pub const IMAGE_PATTERN: &str = concat!(
+    r"^([a-z0-9]+([.-][a-z0-9]+)*(:[0-9]{1,5})?/)?",
+    r"([a-z0-9]+(([._]|__|-+)[a-z0-9]+)*/)*",
+    r"[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*",
+    r"(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$",
+);
 pub const ISOLATION: &str = "agents.grove/isolation";
 
 fn resolve_class(request: Option<bool>, default: bool, class: &str) -> Result<Option<String>> {
@@ -172,6 +179,10 @@ pub struct AgentSpec {
     /// Maximum waiting runs, excluding active work. Zero disables waiting. Omit for unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_queue_depth: Option<u32>,
+    /// Agent container image. Omit to inherit agent.image. The deployment supplies the command and policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 512), regex(path = "IMAGE_PATTERN"))]
+    pub image: Option<String>,
     /// Human-managed sandbox reservations and limits. Omit to inherit the deployment policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<crate::sizing::Allocation>,

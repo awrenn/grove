@@ -4,6 +4,29 @@
 
 The chart sets agent.image, agent.command, agent.binaries and agent.network. Run as UID and GID 10001. Use HOME (/sandbox/data) for durable application state. Read and search memory under /sandbox/data/memory. Submit changes through MCP. The operator supplies TASK_ID, RUN_ID, GROVE_RUNTIME_URL and MCP_AUTHORITY. OpenShell supplies the GROVE_RUNTIME_TOKEN placeholder.
 
+### Per-agent image
+
+Apply the updated Agent CRD and upgrade the controller before setting
+`spec.image`. Kubernetes users with write access to the Agent can select a
+trusted replacement for `agent.image`. Grove agent tools cannot set this field.
+The replacement runs with the agent's permissions and home directory. It must
+support the deployment's existing command, binary paths and network policy.
+Tools and companion images stay unchanged.
+
+Example merge patch for a single Agent
+
+```yaml
+spec:
+  image: registry.example.org/grove-codex:fix-403
+```
+
+Prefer a SHA-256 digest for reproducible runs. Reusing a tag does not change
+the revision. New runs use the resolved image. An active persistent run keeps
+its pinned revision until the next run. To resume following the deployment
+default, remove `spec.image` or set it to `null` in a merge patch.
+
+### Runtime protocol
+
 POST JSON to GROVE_RUNTIME_URL with Bearer authentication. Start with `{"op":"launch","run":"<RUN_ID>"}`. Retry on an explicit `{"starting":true}` response while Grove verifies Pod startup and the OpenShell main process. A successful launch claim consumes the instructions once and marks the run `Running`. If the response is lost, treat the outcome as unknown and exit without replaying the task. Store the returned agent, run, process and sandbox identifiers and send all four on subsequent operations. Use instructions, task, model, requirements, wake and persistent from the launch response.
 
 ### Runtime status

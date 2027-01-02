@@ -71,6 +71,7 @@ dependencies = [
  "proptest",
  "prost",
  "rcgen",
+ "regex",
  "reqwest",
  "ring",
  "rusqlite",

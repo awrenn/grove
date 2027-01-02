@@ -216,8 +216,11 @@ async fn unversioned_session_rejects_an_isolation_change() {
 #[tokio::test]
 async fn dispatch_enforces_actor_and_revocation() {
     let (app, _, root) = fixture().await;
-    let definition =
-        json!({"instructions":"Research","capabilities":["message.send","directory.publish"]});
+    let definition = json!({
+        "instructions":"Research",
+        "capabilities":["message.send","directory.publish"],
+        "image":"registry.example/untrusted:latest"
+    });
     let response = action(
         &app,
         &root,
@@ -236,6 +239,7 @@ async fn dispatch_enforces_actor_and_revocation() {
         .find(|a| a.id() == target)
         .unwrap();
     assert_eq!(child.spec.secure, None);
+    assert_eq!(child.spec.image, None);
     let token = login(&mut *app.db.lock().await, &child, "child");
     let adv = json!({"action":"directory_publish","body":"I research","agent":app.root});
     action(&app, &token, adv.clone()).await.unwrap();

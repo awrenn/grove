@@ -1408,6 +1408,7 @@ mod tests {
                 pinned: None,
                 services: vec![],
                 max_queue_depth: None,
+                image: None,
                 resources: None,
                 definition: Definition {
                     profiles: vec!["editor".into(), "reviewer".into()],

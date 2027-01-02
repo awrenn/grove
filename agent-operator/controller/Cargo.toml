@@ -8,6 +8,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+regex = "1"
 webauthn-rs = {version="=0.6.3", default-features=false, features=["conditional-ui","danger-allow-state-serialisation"]}
 openidconnect = {version="=4.0.1",default-features=false,features=["reqwest"]}
 ssh-key = {version="0.6", features=["ed25519","rsa","p256"]}

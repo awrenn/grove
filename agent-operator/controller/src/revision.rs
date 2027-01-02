@@ -87,6 +87,7 @@ impl Launch {
         let mut settings = runtime::settings()?;
         #[cfg(test)]
         let mut settings = json!({"image":"fixture","entrypoint":["fixture"],"toolBindings":{}});
+        a.override_image(&mut settings)?;
         // The framework ConfigMap contains provider declarations, never Secret data.
         // Limit per-workload maps to this agent so unrelated home edits do not
         // change its digest or disclose other agents' configuration.
@@ -155,10 +156,26 @@ impl Agent {
             None => Ok(std::env::var("GROVE_IMAGE")?),
         }
     }
+    fn override_image(&self, settings: &mut Value) -> Result<()> {
+        if let Some(image) = &self.spec.image {
+            static IMAGE: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(IMAGE_PATTERN).unwrap());
+            ensure!(
+                image.len() <= 512 && IMAGE.is_match(image),
+                "invalid agent image"
+            );
+            settings["image"] = json!(image);
+        }
+        Ok(())
+    }
     pub fn settings(&self) -> Result<Value> {
         match &self.spec.pinned {
             Some(p) => Ok(p.settings.clone()),
-            None => runtime::settings(),
+            None => {
+                let mut settings = runtime::settings()?;
+                self.override_image(&mut settings)?;
+                Ok(settings)
+            }
         }
     }
     pub fn inference(&self) -> Result<Inference> {
@@ -834,6 +851,65 @@ mod tests {
             crate::api::dispatch(&app, &token, json!({"action":"get_self"}))
                 .await
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn image_override_is_scoped_and_pinned_across_rollback() -> Result<()> {
+        let (app, _, _) = fixture().await;
+        let neighbor = app.agents.get(ROOT).await?;
+        let before = Launch::resolve(&neighbor)?.digest()?;
+        let mut a = app
+            .create_agent(
+                "canary",
+                Definition {
+                    instructions: "observe".into(),
+                    ..Default::default()
+                },
+                &app.root,
+                &app.root,
+            )
+            .await?;
+        let default = Launch::resolve(&a)?;
+        assert!(json!(a.spec).get("image").is_none());
+        for bad in [
+            "",
+            "--policy",
+            "/tmp/image.tar",
+            "../image",
+            "repo:test extra",
+            "a@sha256:abc",
+        ] {
+            a.spec.image = Some(bad.into());
+            assert!(Launch::resolve(&a).is_err(), "{bad}");
+        }
+        a.spec.image = Some("localhost:5000/grove/codex:fix-403".into());
+        let tagged = Launch::resolve(&a)?;
+        assert_ne!(tagged.digest()?, default.digest()?);
+        let image = format!("registry.example/grove-codex@sha256:{}", "a".repeat(64));
+        a.spec.image = Some(image.clone());
+        let a = app
+            .agents
+            .replace("canary", &PostParams::default(), &a)
+            .await?;
+        let run = app.submit("test-image", job(&a), &a).await?;
+        let rev = for_run(app.db.lock().await.connection(), &run.uid().unwrap())?.unwrap();
+        let mut expected = default.settings.clone();
+        expected["image"] = json!(image);
+        assert_eq!(rev.spec.configuration.settings, expected);
+        let mut reverted = a;
+        reverted.spec.image = None;
+        let mut reverted = app
+            .agents
+            .replace("canary", &PostParams::default(), &reverted)
+            .await?;
+        assert_eq!(Launch::resolve(&reverted)?.digest()?, default.digest()?);
+        rev.apply(&mut reverted)?;
+        assert_eq!(reverted.settings()?, expected);
+        assert_eq!(
+            Launch::resolve(&app.agents.get(ROOT).await?)?.digest()?,
+            before
         );
         Ok(())
     }
