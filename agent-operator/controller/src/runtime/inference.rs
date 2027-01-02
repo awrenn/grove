@@ -13,6 +13,8 @@ pub(crate) struct Inference {
     provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    allow_uninspected_credentials: bool,
 }
 
 impl Inference {
@@ -36,6 +38,10 @@ impl Inference {
                 "invalid inference URL"
             );
         }
+        ensure!(
+            !v.allow_uninspected_credentials || v.base_url.is_some(),
+            "inference.allowUninspectedCredentials requires baseUrl"
+        );
         if let Some(m) = &v.model {
             ensure!(
                 !m.is_empty()
@@ -74,6 +80,61 @@ impl Inference {
             self.model = Some(model.clone());
         }
         self
+    }
+
+    // Resolve before pinning so creation and the live policy check use the
+    // same endpoint. Never add a network grant or change a tool policy.
+    pub(crate) fn configure_network(&self, settings: &mut Value) -> Result<()> {
+        if !self.allow_uninspected_credentials {
+            return Ok(());
+        }
+        let url: axum::http::Uri = self
+            .base_url
+            .as_deref()
+            .context("missing inference baseUrl")?
+            .parse()?;
+        let host = url.host().context("missing inference host")?;
+        let port = url
+            .port_u16()
+            .unwrap_or(if url.scheme_str() == Some("https") {
+                443
+            } else {
+                80
+            });
+        let prefix = url.path().trim_end_matches('/');
+        ensure!(
+            !host.contains('*')
+                && !prefix.contains(['*', '?', '[', ']', '{', '}'])
+                && !prefix.split('/').any(|s| matches!(s, "." | "..")),
+            "inference baseUrl must have a literal host and path"
+        );
+        let path = format!("{prefix}/**");
+        let mut matches = settings
+            .get_mut("agentNetwork")
+            .and_then(Value::as_object_mut)
+            .context("missing agentNetwork")?
+            .values_mut()
+            .filter_map(|policy| policy.get_mut("endpoints")?.as_array_mut())
+            .flatten()
+            .filter(|endpoint| {
+                endpoint["host"] == host
+                    && endpoint["port"] == port
+                    && endpoint["protocol"] == "rest"
+                    && endpoint["path"] == path
+            });
+        let endpoint = matches.next().context(
+            "inference.allowUninspectedCredentials requires a REST endpoint matching baseUrl host, port and path followed by /**"
+        )?;
+        ensure!(
+            matches.next().is_none(),
+            "ambiguous inference network endpoint"
+        );
+        ensure!(
+            endpoint["request_body_credential_rewrite"] != true,
+            "inference body credential rewriting conflicts with allowUninspectedCredentials"
+        );
+        endpoint["allow_uninspected_credentials"] = json!(true);
+        Ok(())
     }
 
     pub(super) fn attach(&self, c: &mut Command) {
@@ -128,6 +189,64 @@ mod tests {
         ] {
             assert!(Inference::parse(raw).is_err());
         }
+    }
+
+    #[test]
+    fn inspection_exception_is_pinned_to_the_inference_endpoint() -> Result<()> {
+        let endpoint =
+            json!({"host":"router","port":8000,"protocol":"rest","path":"/v1/**","access":"full"});
+        let original = json!({"policy":{"filesystem_policy":{"read_write":["/tmp"]}},
+            "agentBinaries":[{"path":"/agent"}],"agentNetwork":{"models":{"binaries":[{"path":"/agent"}],
+            "endpoints":[endpoint,{"host":"router","port":8000,"protocol":"rest","path":"/other/**"}]}},
+            "toolsPolicy":{"network_policies":{"model":{"endpoints":[endpoint]}}}});
+        let mut settings = original.clone();
+        let default = Inference::parse(r#"{"baseUrl":"http://router:8000/v1/"}"#)?;
+        default.configure_network(&mut settings)?;
+        assert_eq!(settings, original);
+        assert!(json!(default).get("allowUninspectedCredentials").is_none());
+        let opt = Inference::parse(
+            r#"{"baseUrl":"http://router:8000/v1/","allowUninspectedCredentials":true}"#,
+        )?;
+        opt.configure_network(&mut settings)?;
+        let mut expected = original.clone();
+        expected["agentNetwork"]["models"]["endpoints"][0]["allow_uninspected_credentials"] =
+            json!(true);
+        assert_eq!(settings, expected);
+        assert_eq!(opt.launch(), default.launch());
+        let pinned: Inference = serde_json::from_value(json!(opt))?;
+        assert_eq!(pinned, opt);
+        let expected_policy = owner_policy(&settings, "tools", 12345, "run", false)?;
+        let row = json!({"id":"owner","workspace":"test","phase":"Ready","labels":{"attempt":"a"}});
+        let mut live = row.clone();
+        live["policy"] = expected_policy.clone();
+        plan::check_live_owner(&row, &live, &expected_policy)?;
+        let mut no_exception = owner_policy(&original, "tools", 12345, "run", false)?;
+        assert!(plan::check_live_owner(&row, &live, &no_exception).is_err());
+        no_exception["network_policies"]["models"]["endpoints"][0]
+            ["allow_uninspected_credentials"] = json!(true);
+        assert_eq!(expected_policy, no_exception);
+        assert_ne!(
+            runtime_revision(&settings, &opt),
+            runtime_revision(&settings, &default)
+        );
+        for (key, value) in [
+            ("host", json!("other")),
+            ("port", json!(8001)),
+            ("path", json!("/**")),
+            ("protocol", json!("tcp")),
+            ("request_body_credential_rewrite", json!(true)),
+        ] {
+            let mut bad = original.clone();
+            bad["agentNetwork"]["models"]["endpoints"][0][key] = value;
+            let before = bad.clone();
+            assert!(opt.configure_network(&mut bad).is_err(), "{key}");
+            assert_eq!(bad, before);
+        }
+        let mut duplicate = original;
+        duplicate["agentNetwork"]["models"]["endpoints"][1] = endpoint;
+        assert!(opt.configure_network(&mut duplicate).is_err());
+        assert!(Inference::parse(r#"{"allowUninspectedCredentials":true}"#).is_err());
+        Ok(())
     }
 
     #[test]

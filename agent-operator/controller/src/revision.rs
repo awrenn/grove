@@ -104,6 +104,8 @@ impl Launch {
                 map.retain(|id, _| id == &workload || (id == "*" && a.binding().is_none()));
             }
         }
+        let inference = Inference::deployment()?.resolve(a.spec.runtime.as_ref());
+        inference.configure_network(&mut settings)?;
         runtime::tools(a, &settings)?;
         ensure!(
             settings["image"].as_str().is_some_and(|s| !s.is_empty())
@@ -121,7 +123,7 @@ impl Launch {
             capabilities,
             services: a.spec.services.clone(),
             catalog,
-            inference: Inference::deployment()?.resolve(a.spec.runtime.as_ref()),
+            inference,
             settings,
             clients: shared_clients(&a.name_any()).to_vec(),
             domain: std::env::var("GROVE_APPLICATION_DOMAIN").ok(),

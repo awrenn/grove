@@ -52,6 +52,8 @@ isolation:
   defaultSecure: false
 # Optional baseUrl and model. To use an existing OpenShell provider, also
 # specify provider and apiKeyEnv (the variable name only).
+# allowUninspectedCredentials defaults to false. Set true only for a trusted
+# inference REST endpoint with a matching host, port and base path + /**.
 inference: {}
 agent:
   image: ""

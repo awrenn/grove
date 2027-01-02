@@ -92,8 +92,8 @@ async fn gateway() -> Result<()> {
 }
 
 pub async fn init() -> Result<()> {
-    Inference::deployment()?;
-    let cfg = settings()?;
+    let mut cfg = settings()?;
+    Inference::deployment()?.configure_network(&mut cfg)?;
     ensure!(
         cfg["runtime"].is_string()
             && cfg["template"].is_string()

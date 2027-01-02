@@ -219,7 +219,7 @@ class Chart(unittest.TestCase):
 
     def test_inference_settings(self):
         args = ["-f", "chart/example.yaml", "-f", "examples/codex/values.yaml"]
-        for extra in ({}, {"provider":"model-service", "apiKeyEnv":"MODEL_KEY"}):
+        for extra in ({}, {"allowUninspectedCredentials": True}, {"provider":"model-service", "apiKeyEnv":"MODEL_KEY"}):
             result = render(*args, *[f"--set=inference.{k}={v}" for k,v in extra.items()])
             self.assertEqual(result.returncode, 0, result.stderr)
             deployment = next(o for o in yaml.safe_load_all(result.stdout)
@@ -228,7 +228,9 @@ class Chart(unittest.TestCase):
             value = next(e["value"] for e in env if e["name"] == "GROVE_INFERENCE")
             self.assertEqual(json.loads(value), dict(model="example-model",
                 baseUrl="http://inference.models.svc.cluster.local:8000/v1", **extra))
-        for setting in ("provider=unpaired", "apiKeyEnv=UNPAIRED", "apiKey=raw",
+        self.assertNotEqual(render("-f", "chart/example.yaml",
+            "--set=inference.allowUninspectedCredentials=true").returncode, 0)
+        for setting in ("allowUninspectedCredentials=yes", "provider=unpaired", "apiKeyEnv=UNPAIRED", "apiKey=raw",
                         "baseUrl=https://user:secret@host", "baseUrl=https://host?key=secret"):
             result = render(*args, "--set", "inference." + setting)
             self.assertNotEqual(result.returncode, 0, setting)
