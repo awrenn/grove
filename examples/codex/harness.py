@@ -451,7 +451,7 @@ def app_command(*, shell):
     command = ["/opt/grove/codex", "app-server", "--listen", "stdio://"]
     if not shell:
         command.extend(["--disable", "shell_tool"])
-    return command + ["--disable", "multi_agent", "--disable", "memories"]
+    return command + ["--enable", "multi_agent", "--disable", "memories"]
 
 
 def mcp_scheme():

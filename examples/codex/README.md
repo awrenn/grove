@@ -2,6 +2,14 @@
 
 This optional agent image runs one Codex app-server per Grove sandbox. It supports one-shot tasks and persistent inbox deliveries. It uses the [Grove workload protocol](../../docs/contracts.md) and discovers the paired tools through MCP. No multiplayer plugin is required.
 
+## Local parallelism
+
+The harness enables Codex `multi_agent`. Codex can split work across helper threads inside the same app server. They share the Grove Agent identity, AgentRun, sandbox resources, workspace and credentials. Coordinate writes to shared files. Helper threads can make concurrent inference requests, and the harness imposes no aggregate token or cost limit.
+
+For scheduled work, helpers inherit the thread's MCP selection and run headers. These are context hints within the same security boundary. The harness counts helper activity toward persistent Busy status. Only the submitting turn supplies the Grove answer and required tool receipts. Have that turn make any calls listed in `requiredCalls`.
+
+Use Grove's `agents.spawn` for work that needs an independent identity, narrower permissions or a separate sandbox.
+
 ## Mailbox conversations
 
 The harness maps the authenticated sender and opaque Grove conversation key to a Codex thread in `$CODEX_HOME/grove-conversations.sqlite`. Keep this database with the agent’s private Codex sessions when backing up or restoring its home. A fresh key starts a new thread. Follow-ups steer an active turn or resume the saved thread, including after a restart. Direct app-server clients manage their own threads.
@@ -20,7 +28,7 @@ docker run --rm --network none -v "$PWD/examples/codex:/tests:ro" -w /tests \
   --entrypoint python registry.example.org/grove/codex:0.1.0 -B -m unittest -v
 ```
 
-The image test in `test_scheduled_threads.py` holds one chat turn open while two scheduled threads call different tools. It uses the packaged Codex app server with local Responses and MCP fixtures. The test skips outside the image when `/opt/grove/codex` is absent.
+The image test in `test_scheduled_threads.py` keeps chat active while schedules call different tools and spawn local helpers. It checks the helper model, MCP selection, run headers, result isolation and required-call handling. It uses the packaged Codex app server with local Responses and MCP fixtures. The test skips outside the image when `/opt/grove/codex` is absent.
 
 Run the matching queue and MCP dispatch tests from the repository root.
 

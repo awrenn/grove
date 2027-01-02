@@ -60,8 +60,17 @@ class Fixture(BaseHTTPRequestHandler):
 
     def respond(self, req):
         last = req["input"][-1]
-        if last["type"] == "message":
-            label = next(k for k in ("CHAT", "AGAIN", "DAILY", "WEEKLY", "RESTARTED") if k in json.dumps(last))
+        if last.get("call_id") == "spawn":
+            helper = json.loads(last["output"])["agent_id"]
+            return self.stream(dict(type="function_call", namespace="multi_agent_v1",
+                                    name="wait_agent", arguments=json.dumps({"targets": [helper]}),
+                                    call_id="wait", id="fc_wait"))
+        # Codex can append a completion notification after the wait result.
+        if last.get("call_id") == "wait" or "<subagent_notification>" in json.dumps(last):
+            label = "PARENT"
+        elif last["type"] == "message":
+            labels = ("CHAT", "AGAIN", "DAILY", "WEEKLY", "RESTARTED", "PARENT", "HELPER")
+            label = next(k for k in labels if k in json.dumps(last))
             self.server.catalogs[label] = sorted(
                 f["name"] for t in req["tools"] for f in t.get("tools", [])
                 if f["name"] in ("alpha", "beta")
@@ -70,9 +79,20 @@ class Fixture(BaseHTTPRequestHandler):
                 self.server.started.set()
                 if not self.server.release.wait(45):
                     self.server.expired.set()
-            if label in ("DAILY", "WEEKLY"):
+            if label == "HELPER":
+                self.server.helper_model = req["model"]
+            if label == "PARENT":
+                self.server.parallel_tools = {
+                    f["name"] for t in req["tools"] if t.get("name") == "multi_agent_v1"
+                    for f in t["tools"]
+                }
+                return self.stream(dict(type="function_call", namespace="multi_agent_v1",
+                                        name="spawn_agent", arguments=json.dumps({"message": "HELPER"}),
+                                        call_id="spawn", id="fc_spawn"))
+            tools = {"DAILY": "alpha", "WEEKLY": "beta", "HELPER": "alpha"}
+            if label in tools:
                 return self.stream(dict(type="function_call", namespace="mcp__shared",
-                                        name={"DAILY": "alpha", "WEEKLY": "beta"}[label],
+                                        name=tools[label],
                                         arguments="{}", call_id=label, id="fc_" + label))
         else:
             label = last["call_id"]
@@ -99,7 +119,7 @@ def drain(session):
 
 @unittest.skipUnless(Path("/opt/grove/codex").is_file(), "run in the Codex image")
 class ScheduledThreads(unittest.TestCase):
-    def test_chat_stays_active_across_two_fresh_scheduled_threads(self):
+    def test_chat_stays_active_across_schedules_and_local_helpers(self):
         import websocket
 
         home = self.enterContext(tempfile.TemporaryDirectory())
@@ -176,6 +196,26 @@ default_tools_approval_mode = "approve"
                 expected_calls.append((uid, label.lower(), [name], name))
                 self.assertEqual(server.calls, expected_calls)
                 self.assertFalse(server.expired.is_set())
+            # Only the local helper calls alpha. Its receipt must not pass the
+            # parent turn's evidence check or generate a separate Grove result.
+            for required in ([], ["shared.alpha"]):
+                uid = str(uuid4())
+                worker.delivery(dict(id=uid, invocation=dict(
+                    task="PARENT", taskName="parallel", tools=["shared.alpha"],
+                    requirements=dict(requiredCalls=required))))
+                drain(worker)
+                self.assertTrue({"spawn_agent", "wait_agent"} <= server.parallel_tools)
+                self.assertEqual(server.helper_model, launch["model"])
+                self.assertEqual(server.catalogs["HELPER"], ["alpha"])
+                expected_calls.append((uid, "parallel", ["alpha"], "alpha"))
+                self.assertEqual(server.calls, expected_calls)
+                results = [c.kwargs for c in report.call_args_list if c.args[0] == "result"]
+                self.assertEqual(results, [dict(id=uid, success=not required,
+                                                failure="RuntimeError" if required else None,
+                                                answer="answer PARENT")])
+                report.reset_mock()
+                self.assertIn(original, worker.busy_threads)
+                self.assertFalse(server.expired.is_set())
         server.release.set()
         drain(chat)
         self.assertEqual(chat.answer, "answer CHAT")
@@ -205,5 +245,5 @@ default_tools_approval_mode = "approve"
         transcript = json.dumps(history["thread"]["turns"])
         for label in ("CHAT", "AGAIN", "RESTARTED"):
             self.assertIn("answer " + label, transcript)
-        for label in ("DAILY", "WEEKLY"):
+        for label in ("DAILY", "WEEKLY", "PARENT", "HELPER"):
             self.assertNotIn("answer " + label, transcript)
