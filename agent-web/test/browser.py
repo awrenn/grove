@@ -1,0 +1,67 @@
+"""Local browser smoke tests. Only the in-memory demo is used."""
+import os
+import socket
+import subprocess
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+with socket.socket() as probe:
+    probe.bind(('127.0.0.1', 0))
+    port = probe.getsockname()[1]
+origin = f'http://127.0.0.1:{port}'
+env = {**os.environ, 'PORT':str(port), 'HOST':'127.0.0.1', 'GROVE_ORIGIN':origin}
+process = subprocess.Popen(['node','server.js','--demo'],env=env,stdout=subprocess.PIPE,text=True)
+try:
+    assert origin in process.stdout.readline()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for width,height in [(1366,850),(390,844),(320,640)]:
+            page = browser.new_page(viewport={'width':width,'height':height},has_touch=width<600)
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.on('console',lambda msg:print(msg.text) if msg.type=='error' else None)
+            page.goto(origin)
+            expect(page.locator('#connection')).to_have_text('Demo')
+            def check(view):
+                assert not errors, errors
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                if os.getenv('TMPWEB'):
+                    page.screenshot(path=Path(os.environ['TMPWEB'])/f'{view}{width}.png')
+            check('home')
+            page.locator('.choose').first.click()
+            check('details')
+            page.get_by_text('Create subagent',exact=True).first.click()
+            check('tower')
+            page.locator('#compose textarea').fill('Read the daily notes')
+            page.locator('#compose button').click()
+            expect(page.locator('#paper input[name=name]')).to_have_value('scout')
+            page.locator('#paper button').click()
+            page.get_by_text('File application',exact=True).click()
+            expect(page.locator('#note')).to_contain_text('Created')
+            page.locator('#leave').click()
+            if width<740:page.locator('#back').click()
+            page.get_by_text('scout',exact=True).click()
+            page.locator('.actions .primary').first.click()
+            page.locator('#compose textarea').fill('Hello')
+            page.locator('#compose button').click()
+            expect(page.locator('#messages')).to_contain_text('Demo reply')
+            page.locator('#leave').click()
+            page.locator('[data-view=runs]').click()
+            expect(page.locator('#rows .row')).to_have_count(6)
+            page.locator('[data-view=field]').click()
+            check('field')
+            page.locator('#cave').click()
+            expect(page.locator('.meadow')).to_contain_text('lumen')
+            page.locator('[data-view=tree]').click()
+            page.locator('#filter').click()
+            page.get_by_text('orbit',exact=True).click()
+            page.get_by_text('Resume',exact=True).click()
+            page.locator('#prompt button').last.click()
+            expect(page.locator('#detail')).to_contain_text('Enabled')
+            assert not errors, errors
+            print(width, 'passed')
+            page.close()
+        browser.close()
+finally:
+    process.terminate()
+    process.wait(timeout=5)

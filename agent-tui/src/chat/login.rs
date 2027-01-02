@@ -45,8 +45,11 @@ async fn cached_session(op: &Operator, interactive: bool) -> Result<Option<Strin
         matches!(
             args.first().map(String::as_str),
             Some("certificate" | "api" | "ssh")
-        ) || (args.first().is_some_and(|m| m == "oidc") && interactive),
-        "Sign in again with grove login oidc"
+        ) || (args
+            .first()
+            .is_some_and(|m| matches!(m.as_str(), "oidc" | "passkey"))
+            && interactive),
+        "Sign in again with grove login"
     );
     let result = authenticate(op, &args).await?;
     ensure!(
@@ -76,12 +79,16 @@ fn save(op: &Operator, args: &[String], response: &Value) -> Result<()> {
 
 async fn browser(
     op: &Operator,
-    provider: &str,
+    provider: Option<&str>,
     username: Option<&str>,
     link: bool,
 ) -> Result<Value> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let mut req = json!({"identity":"challenge-oidc","provider":provider,"port":listener.local_addr()?.port()});
+    let port = listener.local_addr()?.port();
+    let mut req = match provider {
+        Some(provider) => json!({"identity":"challenge-oidc","provider":provider,"port":port}),
+        None => json!({"identity":"challenge-passkey","port":port}),
+    };
     if let Some(name) = username {
         req["username"] = json!(name);
     }
@@ -96,6 +103,30 @@ async fn browser(
     let url = field(&begin, "url")?;
     ensure!(!url.chars().any(char::is_control), "Invalid sign-in URL");
     eprintln!("Open this URL in your browser\n{url}");
+    if provider.is_none() {
+        let parsed = url::Url::parse(url)?;
+        ensure!(
+            parsed.scheme() == "https" && parsed.domain().is_some(),
+            "Invalid passkey URL"
+        );
+        #[cfg(unix)]
+        if std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || cfg!(target_os = "macos")
+        {
+            let opener = if cfg!(target_os = "macos") {
+                "open"
+            } else {
+                "xdg-open"
+            };
+            tokio::spawn(async move {
+                let _ = tokio::process::Command::new(opener)
+                    .arg(parsed.as_str())
+                    .status()
+                    .await;
+            });
+        }
+    }
     let (mut io, _) = tokio::time::timeout(Duration::from_secs(290), listener.accept()).await??;
     let mut header = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -121,10 +152,15 @@ async fn browser(
         values.get("state").map(String::as_str) == Some(field(&begin, "state")?),
         "Unexpected login state"
     );
-    req["identity"] = json!(if link { "link-oidc" } else { "login-oidc" });
-    req["challenge"] = begin["challenge"].clone();
-    req["state"] = begin["state"].clone();
-    req["code"] = json!(values.get("code").context("Login cancelled")?);
+    let code = values.get("code").context("Login cancelled")?;
+    if provider.is_none() {
+        req = json!({"identity":"login-passkey","challenge":begin["challenge"],"credential":serde_json::from_str::<Value>(code)?});
+    } else {
+        req["identity"] = json!(if link { "link-oidc" } else { "login-oidc" });
+        req["challenge"] = begin["challenge"].clone();
+        req["state"] = begin["state"].clone();
+        req["code"] = json!(code);
+    }
     io.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Grove to check the result.").await?;
     io.shutdown().await?;
     call(req).await
@@ -151,7 +187,8 @@ async fn authenticate(op: &Operator, args: &[String]) -> Result<Value> {
         [m] if m == "api" => {
             json!({"identity":"login-api","secret":std::env::var("GROVE_API_KEY").context("Set GROVE_API_KEY")?})
         }
-        [m, p] if m == "oidc" => return browser(op, p, name, false).await,
+        [m] if m == "passkey" && name.is_none() => return browser(op, None, None, false).await,
+        [m, p] if m == "oidc" => return browser(op, Some(p), name, false).await,
         [m, file] if m == "ssh" => {
             let key = public(file)?;
             let start = enrollment::send(op, &json!({"identity":"challenge-ssh"}), true).await?;
@@ -176,7 +213,9 @@ async fn authenticate(op: &Operator, args: &[String]) -> Result<Value> {
             json!({"identity":"login-ssh","key":key,"challenge":nonce,"signature":String::from_utf8(result.stdout)?})
         }
         _ => {
-            bail!("grove login certificate | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]")
+            bail!(
+                "grove login certificate | passkey | api | ssh PUBLIC_KEY | oidc PROVIDER [--request NAME]"
+            )
         }
     };
     if let Some(name) = name {
@@ -249,7 +288,7 @@ pub fn run(ctx: &str, ns: &str, group: &str, args: Vec<String>) -> Result<()> {
             } else if let [link, provider] = args.as_slice()
                 && link == "link"
             {
-                browser(&op, provider, None, true).await?
+                browser(&op, Some(provider), None, true).await?
             } else {
                 enrollment::rpc(&op, management(&args)?).await?
             };

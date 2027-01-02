@@ -2,6 +2,7 @@
 operator:
   # Named public OIDC clients. Each entry requires issuer and clientId.
   oidcProviders: {}
+  passkeyOrigin: ""
   sandboxConcurrency: 4
   # Concurrent agent keys for the operator on its assigned node.
   reconcileConcurrency: 8

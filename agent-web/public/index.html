@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#0f1420" />
+    <title>Grove</title>
+    <link rel="icon" href="/tree.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1><img src="/tree.svg" alt="" />Grove</h1>
+      <nav aria-label="Views">
+        <button data-view="tree"><i data-icon="tree"></i>Tree <kbd>1</kbd></button>
+        <button data-view="runs"><i data-icon="runs"></i>Runs <kbd>2</kbd></button>
+        <button data-view="field"><i data-icon="field"></i>Field <kbd>3</kbd></button>
+      </nav>
+      <div class="account">
+        <span id="connection" role="status">Connecting</span
+        ><button id="refresh" title="Refresh (r)" aria-label="Refresh">
+          <i data-icon="refresh"></i></button
+        ><button id="profile" hidden></button>
+      </div>
+    </header>
+    <main hidden>
+      <section id="list">
+        <div class="titlebar">
+          <h2 id="title">Agent tree</h2>
+          <span id="count"></span>
+          <div id="toggles">
+            <button id="cave" hidden title="Toggle sleeping cave (z)">Cave</button>
+            <button
+              id="filter"
+              title="Show suspended and retired (Shift+S)"
+              aria-label="Show suspended and retired"
+              aria-pressed="false"
+            >
+              <i data-icon="eye"></i>
+            </button>
+          </div>
+        </div>
+        <label id="finder"
+          ><i data-icon="search"></i
+          ><input type="search" id="search" placeholder="Find an agent" aria-label="Search" /><kbd
+            >/</kbd
+          ></label
+        >
+        <div id="rows"></div>
+        <div id="pages" hidden>
+          <button id="prev">← Previous</button><span></span><button id="next">Next →</button>
+        </div>
+      </section>
+      <aside hidden>
+        <button id="back">← Back</button>
+        <div id="detail"></div>
+      </aside>
+    </main>
+    <section id="gate" hidden>
+      <canvas class="scenery"></canvas>
+      <form id="login">
+        <h2>Sign in to Grove</h2>
+        <p id="cli-note" hidden>Continue only if you started Grove login on this device.</p>
+        <button type="button" id="passkey" class="primary" hidden>Sign in with passkey</button>
+        <label
+          >Grove API key<input
+            name="key"
+            type="password"
+            autocomplete="current-password"
+            required
+            maxlength="4096"
+        /></label>
+        <button type="submit" class="primary">Sign in</button><output role="alert"></output>
+      </form>
+    </section>
+    <footer>
+      <span><kbd>↑</kbd><kbd>↓</kbd> Select</span><span><kbd>←</kbd><kbd>→</kbd> Fold</span
+      ><span><kbd>m</kbd> Chat</span><span><kbd>w</kbd> Create subagent</span
+      ><span><kbd>s</kbd> Suspend / resume</span><span><kbd>?</kbd> Shortcuts</span>
+    </footer>
+    <dialog id="prompt"></dialog>
+    <dialog id="conversation">
+      <div class="chatHead">
+        <canvas class="avatar"></canvas>
+        <h2></h2>
+        <button id="leave" aria-label="Close">✕</button>
+      </div>
+      <div id="desk">
+        <form id="paper">
+          <div class="scene">
+            <pre id="wizard"></pre>
+            <pre id="helpers"></pre>
+          </div>
+          <h3>Subagent application</h3>
+          <label
+            >Agent name<input
+              name="name"
+              required
+              maxlength="63"
+              pattern="[a-z0-9][a-z0-9\-]*"
+              placeholder="e.g. scout"
+          /></label>
+          <label>Capabilities<input name="capabilities" placeholder="Optional" /></label>
+          <label
+            >Instructions<textarea
+              name="instructions"
+              rows="4"
+              required
+              placeholder="What should this agent do?"
+            ></textarea>
+          </label>
+          <label
+            >Access<select name="access">
+              <option value="operator">User + Operator</option>
+              <option value="user">User only</option>
+              <option value="none">None</option>
+            </select></label
+          >
+          <button>Review form →</button>
+        </form>
+        <section id="chat">
+          <div id="messages" role="log"></div>
+          <div id="note" role="status"></div>
+          <form id="compose">
+            <textarea
+              name="message"
+              rows="2"
+              aria-label="Message"
+              placeholder="Write a message…"
+              required
+            ></textarea
+            ><button class="primary" aria-label="Send"><i data-icon="send"></i></button>
+          </form>
+        </section>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

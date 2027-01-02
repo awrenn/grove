@@ -15,6 +15,10 @@ async fn network_cli_enrollment() -> Result<()> {
     std::fs::write(dir.path().join("tls.key"), cert.signing_key.serialize_pem())?;
     let tls = issuer::server_tls(dir.path().to_str().unwrap())?;
     let (app, objects, _) = crate::tests::fixture().await;
+    objects.lock().await.insert(
+        "configmaps/grove-account-revisions".into(),
+        json!({"metadata":{"name":"grove-account-revisions"}}),
+    );
     let (admin, _) = bootstrap_admin(app.db.lock().await.connection())?;
     let device = acceptor(app.db.lock().await.connection())?;
     let gateway = Gateway::new(app.client.clone());
@@ -174,6 +178,23 @@ async fn network_cli_enrollment() -> Result<()> {
             "spec":{"role":"operator","subjects":[{"user":"alice"}],"selector":{"matchLabels":{}}}
         }))?],
     );
+    // A browser subscribes to the live feed, which needs the initial agent watch.
+    if let Some(script) = std::env::var_os("GROVE_TEST_WEB") {
+        app.inventory
+            .agents(kube::runtime::watcher::Event::Restarted(vec![
+                app.agents.get("shepherd").await?,
+            ]));
+        let status = tokio::process::Command::new("node")
+            .arg(script)
+            .env_clear()
+            .env("GROVE_GATEWAY_CA", &ca)
+            .env("GROVE_API_KEY", field(&api, "secret")?)
+            .env("GROVE_GATEWAY", &address)
+            .kill_on_drop(true)
+            .status()
+            .await?;
+        ensure!(status.success(), "web gateway check failed");
+    }
     for (doc, prefix) in [
         (
             include_str!("skills/grove-schedule-github-issues/SKILL.md"),
