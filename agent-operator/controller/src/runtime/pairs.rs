@@ -61,6 +61,84 @@ pub(super) async fn lookup(app: &App, name: &str) -> Result<Option<Value>> {
     Ok(Some(row))
 }
 
+pub(super) struct Attempt<'a> {
+    pub name: &'a str,
+    pub agent: &'a str,
+    pub run: &'a str,
+    pub attempt: &'a str,
+}
+
+impl Attempt<'_> {
+    pub(super) fn check(&self, row: &Value) -> Result<()> {
+        ensure!(
+            row["name"] == self.name
+                && row["labels"][RUN] == self.run
+                && row["labels"]["agents.grove/agent"] == self.agent
+                && row["labels"][ATTEMPT] == self.attempt,
+            "wrong bootstrap identity"
+        );
+        Ok(())
+    }
+
+    // OpenShell publishes the physical sandbox before its create command returns.
+    // The same run cannot get a second worker until this one finishes.
+    pub(super) async fn create<T, F>(
+        &self,
+        owner: gate::Workload,
+        slot: tokio::sync::SemaphorePermit<'_>,
+        mut changes: tokio::sync::broadcast::Receiver<String>,
+        create: impl std::future::Future<Output = T>,
+        lookup: impl Fn() -> F,
+        provision: impl AsyncFnOnce(&Value) -> Result<()>,
+    ) -> T
+    where
+        F: std::future::Future<Output = Result<Option<Value>>>,
+    {
+        use tokio::sync::broadcast::error::RecvError;
+        let _lifecycle = owner.allow_peer();
+        let create = async {
+            let result = create.await;
+            // A peer may be waiting for this very permit, even with concurrency > 1.
+            drop(slot);
+            result
+        };
+        tokio::pin!(create);
+        let discover = async {
+            // One fallback read covers a missed initial watch event. Subsequent
+            // owner events can retry a read that raced gateway publication.
+            let fallback = tokio::time::sleep(Duration::from_millis(500));
+            tokio::pin!(fallback);
+            let mut checked = false;
+            loop {
+                tokio::select! {
+                    change = changes.recv() => match change {
+                        Ok(name) if !name.is_empty() && name != self.name => continue,
+                        Err(RecvError::Closed) => return None,
+                        _ => {}
+                    },
+                    _ = &mut fallback, if !checked => checked = true,
+                }
+                if let Ok(Some(row)) = lookup().await {
+                    return (self.check(&row).is_ok() && owner_state(&row) == Owner::Starting)
+                        .then_some(row);
+                }
+            }
+        };
+        let row = tokio::select! {
+            biased;
+            result = &mut create => return result,
+            row = discover => row,
+        };
+        let Some(row) = row else { return create.await };
+        // Only discovery is cancellable. Drain all mutations under the lifecycle
+        // lock. Normal bootstrap re-reads each peer and admits only Ready pairs,
+        // including after a partial create or a lost CLI response.
+        // A starting owner is expected to fail the final readiness check.
+        let (result, _) = tokio::join!(create, provision(&row));
+        result
+    }
+}
+
 fn binding(row: &Value, owner: Uuid, version: &str) -> Result<Peer> {
     let label = Uuid::parse_str(row["labels"][OWNER].as_str().context("missing owner")?)?;
     let actual = row["labels"][VERSION].as_str().context("missing version")?;
@@ -408,16 +486,24 @@ async fn launch_peer(app: &App, row: &Value, site: bool) -> Result<()> {
 }
 
 pub(super) async fn provision(app: &App, row: &Value) -> Result<()> {
+    provision_with(&app.pairs, row, |site| launch_peer(app, row, site)).await
+}
+
+async fn provision_with<F: std::future::Future<Output = Result<()>>>(
+    pairs: &Pairs,
+    row: &Value,
+    launch: impl Fn(bool) -> F,
+) -> Result<()> {
     ensure!(
         row["labels"][TRIGGER] == "operator" && row["labels"][direct::LABEL] == row["labels"][RUN],
         "invalid tools binding"
     );
     let name = super::plan::field(row, "name")?;
-    app.pairs
+    pairs
         .with_peers(
             name,
-            launch_peer(app, row, false),
-            direct::split(row).then(|| launch_peer(app, row, true)),
+            launch(false),
+            direct::split(row).then(|| launch(true)),
         )
         .await
 }
@@ -546,6 +632,169 @@ mod tests {
             assert_eq!(owner_state(&row), Owner::Pending);
             row["phase"] = json!("Stopped");
             assert_eq!(owner_state(&row), Owner::Retired);
+        }
+    }
+
+    fn attempt() -> Attempt<'static> {
+        Attempt {
+            name: "t-one",
+            agent: "one",
+            run: "run",
+            attempt: "current",
+        }
+    }
+
+    fn starting() -> Value {
+        json!({"name":"t-one","id":Uuid::new_v4().to_string(),"phase":"Starting",
+            "labels":{(TRIGGER):"operator",(RUN):"run","agents.grove/agent":"one",
+            (ATTEMPT):"current",(direct::LABEL):"run",(direct::SITE):"enabled"}})
+    }
+
+    #[tokio::test]
+    async fn both_tools_start_before_owner_create_can_finish() {
+        use tokio::sync::{broadcast, mpsc, Barrier};
+        for unrelated in [0, 1000] {
+            let gate = Pairs::new(4);
+            let (watch, changes) = broadcast::channel(2048);
+            let (started, mut launches) = mpsc::unbounded_channel();
+            let ready = Barrier::new(3);
+            let reads = std::cell::Cell::new(0);
+            let create = async {
+                for i in 0..unrelated {
+                    watch.send(format!("t-other-{i}")).unwrap();
+                }
+                watch.send("t-one".to_owned()).unwrap();
+                let first = launches.recv().await.unwrap();
+                let second = launches.recv().await.unwrap();
+                assert_ne!(first, second);
+                // A neighboring launch still has independent capacity.
+                let _other = gate.workload("t-other").await;
+                let _slot = gate.slots.try_acquire().unwrap();
+                ready.wait().await;
+            };
+            let launch = async |site| {
+                let _slot = gate.slots.acquire().await.unwrap();
+                started.send(site).unwrap();
+                ready.wait().await;
+                Ok(())
+            };
+            let owner = gate.workload("t-one").await;
+            let slot = gate.slots.acquire().await.unwrap();
+            let identity = attempt();
+            let work = identity.create(
+                owner,
+                slot,
+                changes,
+                create,
+                || async {
+                    reads.set(reads.get() + 1);
+                    Ok(Some(starting()))
+                },
+                async |row| provision_with(&gate, row, launch).await,
+            );
+            timeout(Duration::from_secs(3), work)
+                .await
+                .expect("serialized owner and peers");
+            assert_eq!(reads.get(), 1);
+            assert_eq!(gate.slots.available_permits(), 4);
+        }
+    }
+
+    #[tokio::test]
+    async fn single_slot_is_released_before_waiting_for_peer_completion() {
+        use tokio::sync::{broadcast, Notify};
+        let gate = Pairs::new(1);
+        let (watch, changes) = broadcast::channel(1);
+        let waiting = Notify::new();
+        let owner = gate.workload("t-one").await;
+        let slot = gate.slots.acquire().await.unwrap();
+        let identity = attempt();
+        let work = identity.create(
+            owner,
+            slot,
+            changes,
+            async {
+                watch.send("t-one".to_owned()).unwrap();
+                waiting.notified().await;
+                "lost create response"
+            },
+            || async { Ok(Some(starting())) },
+            async |_| {
+                waiting.notify_one();
+                let _slot = gate.slots.acquire().await.unwrap();
+                Err(anyhow!("failed peer"))
+            },
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(3), work).await.unwrap(),
+            "lost create response"
+        );
+        assert_eq!(gate.slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn missed_watch_and_partial_launch_still_fence_cleanup() {
+        use futures_util::FutureExt;
+        use tokio::sync::{broadcast, Notify};
+        let gate = Pairs::new(3);
+        let (_watch, changes) = broadcast::channel(1);
+        let started = Notify::new();
+        let finish = Notify::new();
+        let identity = attempt();
+        let work = identity.create(
+            gate.workload("t-one").await,
+            gate.slots.acquire().await.unwrap(),
+            changes,
+            started.notified(),
+            || async { Ok(Some(starting())) },
+            async |row| {
+                provision_with(&gate, row, async |site| {
+                    if site {
+                        started.notify_one();
+                        anyhow::bail!("site create failed");
+                    }
+                    finish.notified().await;
+                    Ok(())
+                })
+                .await
+            },
+        );
+        let check = async {
+            // The owner and one peer have finished, but the other create is in flight.
+            let _all = gate.slots.acquire_many(3).await.unwrap();
+            assert!(gate.workload("t-one").now_or_never().is_none());
+            assert!(gate.workload("t-other").now_or_never().is_some());
+            finish.notify_one();
+        };
+        timeout(Duration::from_secs(3), async { tokio::join!(work, check) })
+            .await
+            .unwrap();
+        assert!(gate.workload("t-one").now_or_never().is_some());
+    }
+
+    #[tokio::test]
+    async fn stale_owner_and_replaced_attempt_cannot_launch_peers() {
+        for key in [RUN, ATTEMPT, "agents.grove/agent"] {
+            let gate = Pairs::new(2);
+            let (watch, changes) = tokio::sync::broadcast::channel(1);
+            let mut row = starting();
+            row["labels"][key] = json!("stale");
+            let owner = gate.workload("t-one").await;
+            let slot = gate.slots.acquire().await.unwrap();
+            let identity = attempt();
+            identity
+                .create(
+                    owner,
+                    slot,
+                    changes,
+                    async {
+                        watch.send("t-one".to_owned()).unwrap();
+                        tokio::task::yield_now().await;
+                    },
+                    || async { Ok(Some(row.clone())) },
+                    async |_| panic!("stale tools launch"),
+                )
+                .await;
         }
     }
 

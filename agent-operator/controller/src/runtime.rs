@@ -576,7 +576,7 @@ async fn start(app: &App, run: &AgentRun, a: &Agent) -> Result<()> {
     {
         anyhow::bail!("waiting for previous attempt cleanup");
     }
-    let _slot = app.pairs.slots.acquire().await?;
+    let slot = app.pairs.slots.acquire().await?;
     let target = direct::endpoint(&cfg, &uid)?;
     let mcp_port = {
         let store = app.db.lock().await;
@@ -815,10 +815,22 @@ async fn start(app: &App, run: &AgentRun, a: &Agent) -> Result<()> {
         )?;
         tx.commit()?;
     }
-    // The committed attempt and live sandbox identity gate peer admission.
-    // Keep the lifecycle key and capacity permit until the CLI finishes.
-    let _creating = owner.allow_peer();
-    let created = output(&mut c).await;
+    let identity = pairs::Attempt {
+        name: &name,
+        agent: &a.id(),
+        run: &uid,
+        attempt: &attempt,
+    };
+    let created = identity
+        .create(
+            owner,
+            slot,
+            app.changes.subscribe(),
+            output(&mut c),
+            || pairs::lookup(app, &name),
+            async |row| pairs::provision(app, row).await,
+        )
+        .await;
     std::fs::remove_file(file)?;
     // Even a lost create response can leave a live workload. Check its
     // identity before deciding whether to retry the unclaimed attempt.

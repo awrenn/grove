@@ -86,12 +86,13 @@ pub(crate) async fn provision(app: &App, r: &AgentRun, a: &Agent) -> Result<i64>
             return Ok(deadline.min(crate::reconcile::now() + 2));
         }
     };
-    ensure!(
-        row["labels"][RUN] == uid
-            && row["labels"]["agents.grove/agent"] == a.id()
-            && row["labels"][ATTEMPT] == attempt,
-        "wrong bootstrap identity"
-    );
+    pairs::Attempt {
+        name: &name,
+        agent: &a.id(),
+        run: &uid,
+        attempt: &attempt,
+    }
+    .check(&row)?;
     if !matches!(
         row["phase"].as_str(),
         Some("Stopped" | "Error" | "Completed")

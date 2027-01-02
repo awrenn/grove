@@ -7,6 +7,14 @@ agent → outbound supervisor → ClusterIP Service on 9443
       → dedicated tools supervisor → loopback HTTP on 8787
 ```
 
+The run worker subscribes to sandbox changes before starting the agent. As
+soon as OpenShell exposes the matching physical sandbox, the worker can
+start both tools sandboxes while the agent is still starting. The launches
+share the deployment's sandbox concurrency limit. A single available slot
+allows serial startup. Cleanup waits for all outstanding creates for that
+workload. If early discovery fails, normal bootstrap retries by name and
+checks the physical identities before reusing any created sandbox.
+
 During AgentRun startup the operator checks the pinned revision, provider
 grants, effective policies, sandbox IDs and home binding. It verifies the
 OpenShell application endpoint before allowing the paired supervisor to
