@@ -14,6 +14,9 @@ test('only mailbox and reviewed agent actions cross the boundary', () => {
   assert.throws(() => command('/api/retire', target))
   assert.throws(() => command('/api/raw', { ...target, identity: 'list' }))
   assert.throws(() => command('/api/mail', { ...target, conversation: 'main' }))
+  assert.equal(command('/api/mail', { ...target, track: 7 }).track, 7)
+  assert.throws(() => command('/api/mail', { ...target, track: -1 }))
+  assert.throws(() => command('/api/mail', { ...target, track: 7, body: 'hi' }))
   assert.throws(() => command('/api/mail', { ...target, body: '🌿'.repeat(9000) }))
   assert.deepEqual(command('/api/resume', { ...target, bearer: 'other', action: 'retire' }), {
     ...target,

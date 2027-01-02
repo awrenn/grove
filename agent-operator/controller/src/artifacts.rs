@@ -281,6 +281,7 @@ pub(crate) fn session(db: &Store, token: &str, b: &Value) -> Result<Value> {
             "success",
             "answer",
             "failure",
+            "failureKind",
             "memory_changes",
             "journal_today",
         ] {

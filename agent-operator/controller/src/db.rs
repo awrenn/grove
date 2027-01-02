@@ -65,6 +65,7 @@ pub fn open(path: impl AsRef<Path>, root: &str) -> Result<Store> {
  CREATE INDEX IF NOT EXISTS by_runtime ON deliveries(run,phase);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at INTEGER DEFAULT(unixepoch()),actor TEXT,run TEXT,action TEXT,target TEXT);
  CREATE TABLE IF NOT EXISTS seeds(key TEXT PRIMARY KEY, docs TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS message_runs(message INTEGER PRIMARY KEY REFERENCES messages(id), run TEXT NOT NULL REFERENCES runs(uid));
  CREATE TABLE IF NOT EXISTS wakes(agent TEXT PRIMARY KEY, high INTEGER NOT NULL,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS provenance(run TEXT PRIMARY KEY REFERENCES runs(uid),trigger TEXT NOT NULL,
  admitted INTEGER NOT NULL DEFAULT(unixepoch()),schedule TEXT);

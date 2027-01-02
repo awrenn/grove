@@ -30,7 +30,9 @@ export function command(path, input) {
       conversation === undefined ||
         (typeof conversation === 'string' && /^[a-f0-9]{32}$/.test(conversation))
     )
-    return { name, uid, after, cutoff, conversation, body }
+    const { track } = input
+    check(track === undefined || (body === undefined && Number.isSafeInteger(track) && track > 0))
+    return { name, uid, after, cutoff, conversation, body, track }
   }
   if (path === '/api/resources') return { identity: 'agent', action: 'resources', name, uid }
   if (path === '/api/setResources') {

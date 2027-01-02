@@ -227,6 +227,9 @@ class HarnessTest(unittest.TestCase):
             response.status = 200
             response.read.return_value = b'{"servers":["memory"]}'
             text = harness.config(self.launch, self.url, authority)
+            provider = tomllib.loads(text)["model_providers"]["inference"]
+            self.assertEqual(provider["request_max_retries"], 2)
+            self.assertEqual(provider["stream_max_retries"], 2)
             tls.assert_called_once_with(authority, timeout=0.25)
             tls.return_value.connect.assert_called_once_with()
             tls.return_value.sock.settimeout.assert_called_once_with(2)

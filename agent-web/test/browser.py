@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 from navigation import check_navigation
+from chat_progress import check_chat_progress
 
 with socket.socket() as probe:
     probe.bind(('127.0.0.1', 0))
@@ -103,6 +104,7 @@ try:
             print(width, 'passed')
             page.close()
         check_navigation(browser, origin)
+        check_chat_progress(browser, origin)
         browser.close()
 finally:
     process.terminate()

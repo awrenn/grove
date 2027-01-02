@@ -1054,6 +1054,14 @@ impl App {
                             params![uid, serde_json::to_string(tools)?],
                         )?;
                     }
+                    if let Some(message) = r.spec.wake {
+                        tx.execute(
+                            "INSERT INTO message_runs(message,run)
+                             SELECT id,? FROM messages WHERE id=? AND destination=? AND sender_run IS NULL
+                             ON CONFLICT(message) DO UPDATE SET run=excluded.run",
+                            params![uid, message, id],
+                        )?;
+                    }
                     let trigger = if r.spec.persistent {
                         "persistent"
                     } else if r.spec.parent_run.is_some() {

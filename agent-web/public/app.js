@@ -131,13 +131,14 @@ async function api(action, data = {}) {
   if (demo) return demo.request(action, data)
   const requestView = sessionView
   const response = await fetch('/api/' + action, {
+    signal: action === 'mail' ? AbortSignal.timeout(30000) : undefined,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Grove-View': sessionView },
     body: JSON.stringify(data),
   })
   const result = await response.json()
   if (response.status === 401 && requestView && requestView === sessionView) signIn(result.error)
-  if (!response.ok) throw Error(result.error)
+  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status })
   return result
 }
 function status(text, ok = false) {

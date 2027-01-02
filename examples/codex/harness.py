@@ -547,8 +547,8 @@ web_search = "disabled"
 name = "Inference"
 base_url = {quote(url)}
 wire_api = "responses"
-request_max_retries = 0
-stream_max_retries = 0
+request_max_retries = 2
+stream_max_retries = 2
 """
     key = (launch.get("inference") or {}).get("apiKeyEnv")
     if key is not None:

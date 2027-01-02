@@ -130,6 +130,7 @@ struct Request {
     name: String,
     uid: String,
     after: i64,
+    track: Option<i64>,
     body: Option<String>,
     #[serde(default)]
     reset: bool,
@@ -167,6 +168,60 @@ fn reset_main(db: &Connection, human: &str, agent: &str, after: i64, cutoff: i64
     )?;
     tx.commit()?;
     Ok(json!({"reset":true,"cutoff":latest}))
+}
+
+// Follow one human message even on empty incremental pages. A resident can
+// handle multiple deliveries, so its own phase cannot establish turn success.
+fn progress(
+    db: &Connection,
+    human: &str,
+    req: &Request,
+    cutoff: i64,
+    message: i64,
+) -> Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    Ok(db
+        .query_row(
+            "SELECT d.phase,r.phase,r.uid,rc.message IS NOT NULL,
+           CASE WHEN d.phase='failed' THEN json_extract(h.result,'$.failureKind')
+                WHEN d.id IS NULL AND r.phase IN ('failed','failing')
+                  THEN json_extract(rt.receipt,'$.failureKind') END
+         FROM messages m
+         LEFT JOIN human_conversations c ON c.root=coalesce(m.root,m.id)
+         LEFT JOIN receipts rc ON rc.message=m.id
+         LEFT JOIN deliveries d ON d.message=m.id
+         LEFT JOIN message_runs w ON w.message=m.id
+         LEFT JOIN runs r ON r.uid=coalesce(d.run,rc.reader_run,w.run) AND r.agent=m.destination
+         LEFT JOIN handoffs h ON h.id=d.id
+         LEFT JOIN runtime rt ON rt.run=r.uid
+         WHERE m.id=? AND m.source=? AND m.destination=? AND coalesce(m.root,m.id)>?
+           AND c.conversation IS ?",
+            params![message, human, req.uid, cutoff, req.conversation],
+            |row| {
+                let delivery: Option<String> = row.get(0)?;
+                let run: Option<String> = row.get(1)?;
+                let uid: Option<String> = row.get(2)?;
+                let accepted: bool = row.get(3)?;
+                let state = match delivery.as_deref().or(run.as_deref()) {
+                    Some("failed" | "failing") => "failed",
+                    Some("lost" | "losing" | "unknown") => "interrupted",
+                    Some("cancelled" | "cancelling") => "cancelled",
+                    Some("succeeded" | "saving") => "finished",
+                    Some("provisioning") => "starting",
+                    Some("running") if accepted => "working",
+                    Some("running") => "starting",
+                    _ => "queued",
+                };
+                // Never expose workload error text, answers or provider details.
+                let reason = match row.get_ref(4)?.as_str().ok() {
+                    Some(code @ ("connection" | "busy" | "context" | "noAnswer")) => Some(code),
+                    _ if state == "failed" && !accepted => Some("startup"),
+                    _ => None,
+                };
+                Ok(json!({"id":message,"state":state,"run":uid,"reason":reason}))
+            },
+        )
+        .optional()?)
 }
 
 async fn dispatch(app: &App, id: &str, req: Request) -> Result<Value> {
@@ -220,8 +275,18 @@ async fn dispatch(app: &App, id: &str, req: Request) -> Result<Value> {
         return Ok(json!({"sent":sent}));
     }
     let page = db.conversation_in(&human, &req.uid, req.after, conversation)?;
+    let tracked = page
+        .iter()
+        .rev()
+        .find(|(m, _)| m.source == human)
+        .map(|(m, _)| m.id)
+        .or(req.track);
+    let status = tracked
+        .map(|id| progress(db.connection(), &human, &req, cutoff, id))
+        .transpose()?
+        .flatten();
     Ok(
-        json!({"human":human,"enabled":enabled,"messages":page,"cutoff":cutoff,"temporaryChildren":app.inventory.temporary_children(&req.uid)}),
+        json!({"human":human,"enabled":enabled,"messages":page,"progress":status,"cutoff":cutoff,"temporaryChildren":app.inventory.temporary_children(&req.uid)}),
     )
 }
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
@@ -308,7 +373,8 @@ async fn rpc<S: AsyncRead + AsyncWrite + Unpin>(
             || matches!(
                 op,
                 "request-api" | "link-oidc" | "challenge-ssh" | "challenge-oidc"
-            ) {
+            )
+        {
             login::handle(app, &req, device, privileged).await
         } else {
             accounts::authorized(
@@ -864,6 +930,82 @@ mod tests {
         let page = request(&app, alice, side).await?;
         assert_eq!(page["messages"].as_array().unwrap().len(), 1);
         assert_eq!(page["messages"][0][0]["unread"], false);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn progress_follows_only_the_callers_message_and_delivery() -> Result<()> {
+        let (app, _, _) = crate::tests::fixture().await;
+        allow_mail(&app);
+        let (alice, _) = enroll(app.db.lock().await.connection(), "alice")?;
+        let (bob, _) = enroll(app.db.lock().await.connection(), "bob")?;
+        let read = json!({"name":"shepherd","uid":app.root,"after":1,"track":1});
+        let send = json!({"name":"shepherd","uid":app.root,"after":0,"body":"hello"});
+        request(&app, alice.clone(), send).await?;
+        assert_eq!(
+            request(&app, alice.clone(), read.clone()).await?["progress"]["state"],
+            "queued"
+        );
+        {
+            let db = app.db.lock().await;
+            db.connection()
+                .execute("INSERT INTO message_runs VALUES(1,'root')", [])?;
+        }
+        assert_eq!(
+            request(&app, alice.clone(), read.clone()).await?["progress"]["state"],
+            "starting"
+        );
+        {
+            let db = app.db.lock().await;
+            crate::db::accepted(&db, &app.root, "root", 1)?;
+        }
+        assert_eq!(
+            request(&app, alice.clone(), read.clone()).await?["progress"]["state"],
+            "working"
+        );
+        assert!(request(&app, bob, read.clone()).await?["progress"].is_null());
+        let mut side = read.clone();
+        side["conversation"] = json!("a".repeat(32));
+        assert!(request(&app, alice.clone(), side).await?["progress"].is_null());
+        {
+            let db = app.db.lock().await;
+            db.connection().execute("INSERT INTO deliveries(id,run,message,sandbox,process,phase) VALUES('d','root',1,'s','p','failed')", [])?;
+        }
+        assert_eq!(
+            request(&app, alice.clone(), read.clone()).await?["progress"]["state"],
+            "failed"
+        );
+        {
+            let db = app.db.lock().await;
+            db.connection().execute(
+                "INSERT INTO handoffs(id,result) VALUES('d',?)",
+                [json!({"failureKind":"connection","failure":"private details"}).to_string()],
+            )?;
+        }
+        let page = request(&app, alice.clone(), read.clone()).await?;
+        assert_eq!(page["progress"]["reason"], "connection");
+        assert!(!page.to_string().contains("private details"));
+        {
+            let db = app.db.lock().await;
+            db.connection().execute(
+                "UPDATE handoffs SET result=? WHERE id='d'",
+                [json!({"failureKind":"private details"}).to_string()],
+            )?;
+        }
+        assert!(request(&app, alice.clone(), read.clone()).await?["progress"]["reason"].is_null());
+        {
+            let db = app.db.lock().await;
+            db.connection()
+                .execute("DELETE FROM handoffs WHERE id='d'", [])?;
+            db.connection()
+                .execute("DELETE FROM deliveries WHERE id='d'", [])?;
+            db.connection()
+                .execute("UPDATE runs SET phase='lost' WHERE uid='root'", [])?;
+        }
+        assert_eq!(
+            request(&app, alice, read).await?["progress"]["state"],
+            "interrupted"
+        );
         Ok(())
     }
 
