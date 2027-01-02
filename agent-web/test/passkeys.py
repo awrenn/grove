@@ -27,7 +27,20 @@ try:
             'protocol':'ctap2', 'transport':'internal', 'hasResidentKey':True,
             'hasUserVerification':True, 'isUserVerified':True, 'automaticPresenceSimulation':True}})
         page.goto(origin)
-        page.locator('#login input').fill(secret)
+        # Playwright clicks auto-scroll even inside an overflow-hidden card.
+        # Hit-test before interacting so a clipped form fails the test.
+        expect(page.locator('#connection')).to_have_text('Signed out')
+        for width, height in [(1366, 768), (844, 390), (320, 520), (390, 844)]:
+            page.set_viewport_size({'width': width, 'height': height})
+            for selector in ['#passkey', '#login input', '#login button[type=submit]']:
+                assert page.locator(selector).evaluate('''e => {
+                    const r = e.getBoundingClientRect()
+                    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === e
+                }'''), (width, height, selector)
+        page.locator('#login input').fill('invalid-key')
+        page.locator('#login button[type=submit]').click()
+        expect(page.locator('#login output')).to_contain_text('verify the API key')
+        page.locator('#login input').fill('  ' + secret + '  ')
         page.locator('#login button[type=submit]').click()
         # Simulate mobile browsers with WebAuthn but no JSON helpers.
         page.evaluate('''() => {
@@ -75,6 +88,7 @@ try:
         with page.expect_response('**/api/passkey-login') as denied:
             page.locator('#passkey').click()
         assert denied.value.status == 401
+        expect(page.locator('#login output')).to_contain_text('verify the passkey')
         browser.close()
 finally:
     server.terminate()

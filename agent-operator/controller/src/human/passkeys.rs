@@ -61,7 +61,7 @@ fn ceremony(db: &Connection, device: Option<&str>, req: &Value, origin: &str) ->
                 ensure!(ids.len() < 32, "passkey limit");
                 let exclude = ids
                     .iter()
-                    .map(|s| B64.decode(s).map(Into::into))
+                    .map(|s| B64.decode(s))
                     .collect::<Result<Vec<_>, _>>()?;
                 let (options, state) = web.start_passkey_registration(
                     Uuid::parse_str(&handle)?,

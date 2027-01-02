@@ -173,8 +173,48 @@ export function landscape(c, cave = false) {
     g.fillStyle = color
     g.fillRect(Math.floor(x), Math.floor(y), Math.ceil(b), Math.ceil(t))
   }
-  for (let y = 0; y < h; y++)
-    rect(0, y, w, 1, mix(cave ? '#110f23' : '#10182e', cave ? '#684986' : '#437490', y / h))
+  if (cave) {
+    // Strata and amethyst clusters around the edges leave the wall clear for the art.
+    for (let y = 0; y < h; y++) rect(0, y, w, 1, mix('#53406e', '#1c192f', Math.min(1, y / 90)))
+    for (let x = 0; x < w; x++) {
+      const ridge = 7 + Math.sin(x / 18) * 4 + Math.cos(x / 7) * 3
+      const tip = ridge + 6 + Math.abs((x % 19) - 10) + rand() * 2
+      rect(x, 0, 1, tip, '#433361')
+      rect(x, 0, 1, ridge + 6 + rand() * 3, '#31274c')
+      rect(x, 0, 1, ridge + rand() * 2, '#211c38')
+      const floor = 92 + Math.sin(x / 9) * 2 + rand() * 2
+      rect(x, floor, 1, 10, '#352952')
+      rect(x, floor + 1, 1, 10, '#1c192f')
+    }
+    for (let i = 0; i < 150; i++) {
+      const x = rand() * w,
+        y = 12 + rand() * 80
+      rect(x, y, 1, 1, i % 5 ? '#79669d' : '#ffc38a')
+      if (i % 17 === 0) {
+        rect(x - 1, y, 3, 1, '#e1afea')
+        rect(x, y - 1, 1, 3, '#e1afea')
+      }
+    }
+    for (const side of [1, -1]) {
+      for (const [x, size, lean] of [
+        [9, 22, -0.2],
+        [16, 16, 0.35],
+        [27, 9, -0.1],
+        [6, 11, 0.35],
+        [40, 6, 0.4],
+      ]) {
+        for (let i = 0; i < size; i++) {
+          const center = Math.floor((side === 1 ? 0 : w) + side * (x + i * lean))
+          const radius = Math.min(Math.ceil(size / 6), size - i)
+          rect(center - radius, 94 - i, radius, 1, '#9275ed')
+          rect(center, 94 - i, radius, 1, '#54409e')
+          rect(center - radius, 94 - i, 1, 1, '#d3b2ff')
+        }
+      }
+    }
+    return
+  }
+  for (let y = 0; y < h; y++) rect(0, y, w, 1, mix('#10182e', '#437490', y / h))
   for (let i = 0; i < 115; i++) {
     const x = rand() * w,
       y = rand() * 55
@@ -184,12 +224,11 @@ export function landscape(c, cave = false) {
       rect(x, y - 1, 1, 3, ivory)
     }
   }
-  if (!cave)
-    for (let y = -8; y <= 8; y++)
-      for (let x = -8; x <= 8; x++) {
-        if (x * x + y * y < 70 && (x - 4) ** 2 + (y + 3) ** 2 >= 56)
-          rect(228 + x, 20 + y, 1, 1, ivory)
-      }
+  for (let y = -8; y <= 8; y++)
+    for (let x = -8; x <= 8; x++) {
+      if (x * x + y * y < 70 && (x - 4) ** 2 + (y + 3) ** 2 >= 56)
+        rect(228 + x, 20 + y, 1, 1, ivory)
+    }
   function pine(x, y, r, col, lit) {
     rect(x - 1, y - r, 2, r, col)
     for (let i = 0; i < r; i++) {
@@ -212,10 +251,9 @@ export function landscape(c, cave = false) {
   }
   for (let x = 0; x < w; x++) {
     const y = 76 + Math.sin(x / 27) * 3 + rand() * 2
-    rect(x, y, 1, h, cave ? '#362849' : '#1b4d4c')
-    rect(x, y, 1, 2, cave ? '#7e5ca0' : '#388275')
-    rect(x, y + 6 + rand() * 3, 1, h, cave ? '#241d3b' : '#14323c')
-    if (cave) rect(x, 0, 1, Math.abs(x - 150) / 6 + rand() * 8, '#181526')
+    rect(x, y, 1, h, '#1b4d4c')
+    rect(x, y, 1, 2, '#388275')
+    rect(x, y + 6 + rand() * 3, 1, h, '#14323c')
   }
   for (let i = 0; i < 180; i++)
     rect(rand() * w, 73 + rand() * 27, rand() * 3, 1, i % 12 ? '#377675' : gold)

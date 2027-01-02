@@ -35,12 +35,12 @@ function add(
 }
 const root = add('shepherd', null, 'Coordinator', 'mint', 'crown', 'happy')
 const ash = add('ash', root, 'Engineering', 'sky', 'ears', 'cat')
-add('clover', ash, 'Testing', 'lime', 'sprout', 'bright')
-add('finch', ash, 'Code review', 'peach', 'antennae', 'focused')
+const clover = add('clover', ash, 'Testing', 'lime', 'sprout', 'bright')
+const finch = add('finch', ash, 'Code review', 'peach', 'antennae', 'focused')
 const atlas = add('atlas', root, 'Research', 'violet', 'brim', 'curious')
-add('lumen', atlas, 'Archives', 'gold', 'halo', 'sleepy', 'Enabled', true)
-add('fern', root, 'Garden notes', 'jade', 'mushroom', 'happy')
-add('miso', root, 'Inbox', 'pink', 'ears', 'cat')
+const lumen = add('lumen', atlas, 'Archives', 'gold', 'halo', 'sleepy', 'Enabled', true)
+const fern = add('fern', root, 'Garden notes', 'jade', 'mushroom', 'happy')
+const miso = add('miso', root, 'Inbox', 'pink', 'ears', 'cat')
 add('orbit', root, 'Monitoring', 'indigo', 'crest', 'serious', 'Suspended')
 function run(agent, name, phase = 'Running', ago = 60) {
   return {
@@ -59,6 +59,18 @@ runs.push(
 )
 agents.get(ash).doodles = { sun: '..y../.yyy./yyyyy/.yyy./..y..' }
 agents.get(root).doodles = { grove: '...g.../..ggg../.ggggg./..ggg../ggggggg/...#...' }
+agents.get(clover).doodles = {
+  bloom: '...rr.../..rrrr../.rryyrr./..rrrr../...rr.../.g.g..g./..gggg../...g....',
+}
+agents.get(finch).doodles = {
+  heart: '.rr..rr./rrrrrrrr/rwrrrrrr/rrrrrrrr/.rrrrrr./..rrrr../...rr...',
+}
+agents.get(atlas).doodles = { peak: '....w..../...www.../..bwwpb../.bbbbppp./bbbbbbppp' }
+agents.get(lumen).doodles = {
+  moon: '..yyy.../.yy...../yy....y./yy...yyy/yy....y./.yy..y../..yyy...',
+}
+agents.get(fern).doodles = { sprout: '.....gg./.gg.ggg./.gggg.../...g..../...g..../..###...' }
+agents.get(miso).doodles = { cat: '#.....#./##...##./#######./#w###w#./###r###./.#####..' }
 const archive = [
   run(ash, 'Test gateway', 'Succeeded', 680),
   run(root, 'Collect updates', 'Succeeded', 1200),

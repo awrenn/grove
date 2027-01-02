@@ -74,13 +74,14 @@ const toast = (text) => {
 }
 async function api(action, data = {}) {
   if (demo) return demo.request(action, data)
+  const requestView = sessionView
   const response = await fetch('/api/' + action, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Grove-View': sessionView },
     body: JSON.stringify(data),
   })
   const result = await response.json()
-  if (response.status === 401) signIn()
+  if (response.status === 401 && requestView && requestView === sessionView) signIn(result.error)
   if (!response.ok) throw Error(result.error)
   return result
 }
@@ -99,19 +100,21 @@ function clear() {
   fleet.apply({}, true)
   treeRows.clear()
   detail.replaceChildren()
+  wallObserver.disconnect()
   rowsBox.replaceChildren()
   pages = ['']
   page = 0
   uid = runId = undefined
   rows = []
 }
-function signIn() {
+function signIn(message = '') {
   clear()
   main.hidden = true
   status('Signed out')
   $('#gate').hidden = false
   $('#profile').hidden = true
   $('#login').reset()
+  $('#login output').textContent = message
   search.value = ''
   folded.clear()
   show = cave = false
@@ -124,7 +127,7 @@ $('#login').onsubmit = async (e) => {
   e.preventDefault()
   const submit = $('#login button[type=submit]')
   submit.disabled = true
-  const key = $('#login input').value
+  const key = $('#login input').value.trim()
   $('#login').reset()
   try {
     start(await api('login', { key }))
@@ -171,7 +174,9 @@ function connect() {
     status('Reconnecting')
     rowsBox.append(el('p', 'Live feed unavailable. Retrying…', 'empty'))
     try {
-      if ((await (await fetch('/api/session')).json()).view !== sessionView) return signIn()
+      const current = await (await fetch('/api/session')).json()
+      if (events === source && sessionView && current.view !== sessionView)
+        return signIn('Your session ended or changed. Sign in again.')
     } catch {}
     if (events === source && sessionView) retry = setTimeout(connect, 5000)
   }
@@ -290,6 +295,38 @@ const sleep = (a) =>
   hidden(a) ||
   !!(a.created && !busy(a) && Date.now() / 1000 - Math.max(a.created, a.last_run || 0) >= 1800)
 const phaseOf = (a) => (hidden(a) ? a.state : busy(a) ? 'Running' : sleep(a) ? 'Sleeping' : a.state)
+// Keep the visible drawings stable when fleet events rebuild the field.
+function updateWall(wall) {
+  const remaining = wall.scrollWidth - wall.clientWidth - wall.scrollLeft
+  wall.previousElementSibling.hidden = wall.scrollLeft < 1
+  wall.nextElementSibling.hidden = remaining < 1
+}
+const wallObserver = new ResizeObserver((entries) => {
+  for (const { target } of entries) if (target.isConnected) updateWall(target)
+})
+function gallery(canvas, wall) {
+  const scene = el('div', '', 'gallery')
+  const arrow = (direction) => {
+    const back = direction < 0
+    const b = button(
+      back ? '‹' : '›',
+      () => {
+        wall.scrollBy({ left: direction * wall.clientWidth })
+      },
+      'wall-arrow'
+    )
+    b.setAttribute('aria-label', back ? 'Previous drawings' : 'Next drawings')
+    b.hidden = true
+    return b
+  }
+  wall.setAttribute('role', 'group')
+  wall.setAttribute('aria-label', 'Cave drawings')
+  wall.onscroll = () => {
+    if (wall.isConnected) updateWall(wall)
+  }
+  scene.append(canvas, arrow(-1), wall, arrow(1))
+  return scene
+}
 let wakeTimer
 function render() {
   if (!online) return
@@ -351,7 +388,9 @@ function render() {
         Math.min(2147483647, Math.max(1, deadline - Date.now()))
       )
   }
-  rowsBox.className = field ? 'field' : ''
+  const wallOffset = rowsBox.querySelector('.wall')?.scrollLeft || 0
+  wallObserver.disconnect()
+  rowsBox.className = field ? (cave ? 'field cave' : 'field') : ''
   if (field) {
     const canvas = el('canvas', '', 'scenery')
     landscape(canvas, cave)
@@ -361,7 +400,7 @@ function render() {
       const wall = el('div', '', 'wall')
       for (const agent of fleet.agents.values()) {
         if (!show && hidden(agent)) continue
-        for (const art of Object.values(agent.doodles || {})) {
+        for (const [name, art] of Object.entries(agent.doodles || {})) {
           const picture = el('canvas')
           picture.width = 14
           picture.height = 10
@@ -390,12 +429,14 @@ function render() {
               )
             })
           )
-          const artist = button(agent.name, () => jump(agent))
-          artist.prepend(picture)
+          const artist = button('', () => jump(agent))
+          artist.title = name + ' by ' + agent.name
+          artist.setAttribute('aria-label', artist.title)
+          artist.append(picture, el('span', agent.name))
           wall.append(artist)
         }
       }
-      if (wall.childElementCount) frag.append(wall)
+      if (wall.childElementCount) frag.append(gallery(canvas, wall))
     }
     frag.append(box)
   }
@@ -447,6 +488,11 @@ function render() {
       )
     )
   rowsBox.replaceChildren(frag)
+  const wall = rowsBox.querySelector('.wall')
+  if (wall) {
+    if (wallOffset) wall.scrollLeft = wallOffset
+    wallObserver.observe(wall)
+  }
   $('aside').hidden = !selected
   if (selected) {
     uid = selected.agent.uid
@@ -685,6 +731,7 @@ try {
   keyButton.hidden = !passkeys
   keyButton.onclick = async () => {
     keyButton.disabled = true
+    $('#login output').textContent = ''
     try {
       const session = await usePasskey(api, false, cli)
       if (!cli) start(session)

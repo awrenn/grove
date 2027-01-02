@@ -52,6 +52,31 @@ try:
             check('field')
             page.locator('#cave').click()
             expect(page.locator('.meadow')).to_contain_text('lumen')
+            check('cave')
+            wall = page.locator('.wall')
+            expect(wall.locator('canvas')).to_have_count(8)
+            assert wall.evaluate('''wall => {
+                const frames = [...wall.querySelectorAll('canvas')].map(c => c.getBoundingClientRect())
+                const bounds = wall.getBoundingClientRect()
+                return frames.every((r, i) => r.width >= 96 &&
+                    (!i || r.left > frames[i-1].right) &&
+                    (r.left >= bounds.right || (r.left >= bounds.left && r.right <= bounds.right)))
+            }''')
+            next_page = page.get_by_role('button', name='Next drawings')
+            expect(next_page).to_be_visible()
+            for _ in range(4):
+                x, end = wall.evaluate('w => [w.scrollLeft, w.scrollWidth - w.clientWidth]')
+                if end - x < 1:
+                    break
+                next_page.click()
+                page.wait_for_function("x => document.querySelector('.wall').scrollLeft > x", arg=x)
+            expect(next_page).to_be_hidden()
+            last = wall.get_by_role('button', name='cat by miso')
+            expect(last).to_be_in_viewport(ratio=0.99)
+            last.click()
+            expect(page.locator('#detail')).to_contain_text('miso')
+            if width < 740:
+                page.locator('#back').click()
             page.locator('[data-view=tree]').click()
             page.locator('#filter').click()
             page.get_by_text('orbit',exact=True).click()

@@ -227,7 +227,12 @@ export function app({ origin, bridge, demo = false, passkeys = false }) {
         {
           error:
             {
-              401: 'Sign in again.',
+              401:
+                req.url === '/api/login'
+                  ? 'Grove couldn’t verify the API key. Paste the full key or use a passkey.'
+                  : req.url === '/api/passkey-login'
+                    ? 'Grove couldn’t verify the passkey. Choose the passkey saved for this site or use your API key.'
+                    : 'Your session ended or changed. Sign in again.',
               403: 'Access denied.',
               429: 'Too many sessions.',
               502: 'Gateway unavailable. Check delivery before retrying.',
